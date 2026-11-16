@@ -140,8 +140,8 @@ The app supports multiple configuration profiles for different API keys/environm
     },
     {
       "id": "abc123",
-      "name": "Staging",
-      "apiUrl": "https://staging.deapi.ai/...",
+      "name": "Other environment",
+      "apiUrl": "https://api.example.com/api/v2",
       "apiToken": "yyy"
     }
   ],
