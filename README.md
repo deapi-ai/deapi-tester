@@ -38,6 +38,7 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Language:** TypeScript (strict mode)
 - **Styling:** Tailwind CSS
 - **Storage:** Local JSON files (no database required)
+- **deAPI access:** the official TypeScript SDK ([`deapi-sdk`](https://www.npmjs.com/package/deapi-sdk)), server-side only
 
 ## Getting Started
 
@@ -211,7 +212,7 @@ deapi-tester/
 │   │   └── usePriceCheck.ts      # Check Price
 │   └── lib/
 │       ├── endpoint-registry.ts  # Endpoint definitions (form structure only)
-│       ├── deapi-client.ts       # HTTP client for deAPI
+│       ├── deapi-sdk.ts          # deAPI SDK client per profile + raw traffic recorder
 │       ├── config.ts             # Configuration management
 │       ├── storage.ts            # JSON file operations
 │       ├── types.ts              # TypeScript types

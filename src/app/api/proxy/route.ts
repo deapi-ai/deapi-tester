@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { createDeapiClient, DeapiSession, describeFormData } from '@/lib/deapi-sdk';
+import type { FormValue, RequestOptions } from 'deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
 import { getEndpointById } from '@/lib/endpoint-registry';
@@ -17,8 +19,7 @@ import { Job, JsonValue, UploadedFile } from '@/lib/types';
 // accept `enhance_prompt` and the job's own `price` covers the inference only,
 // so the boost fee is quoted here and reported alongside the estimate.
 async function fetchInlineBoostPrice(
-  apiUrl: string,
-  apiToken: string,
+  session: DeapiSession,
   args: {
     type: string;
     modelSlug: string;
@@ -27,35 +28,62 @@ async function fetchInlineBoostPrice(
     image?: File;
   }
 ): Promise<number | undefined> {
+  const { client, recorder } = session;
   try {
-    const form = new FormData();
-    form.append('type', args.type);
-    form.append('model_slug', args.modelSlug);
-    form.append('prompt', args.prompt);
-    if (args.negativePrompt && args.negativePrompt.length >= 3) {
-      form.append('negative_prompt', args.negativePrompt);
-    }
-    if (args.image) form.append('image', args.image);
-
-    const res = await fetch(`${apiUrl.replace(/\/$/, '')}/prompts/enhancements/price`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiToken}` },
-      body: form,
-    });
-    const text = await res.text();
-    let data: { price?: number; data?: { price?: number } } | null;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = null;
-    }
-    console.log('[deapi-tester] Boost price response:', res.status, data ?? text.slice(0, 300));
-    const price = data?.price ?? data?.data?.price;
-    return res.ok && typeof price === 'number' ? price : undefined;
+    const call = await recorder.run(() =>
+      client.prompts.enhancePrice({
+        type: args.type,
+        model_slug: args.modelSlug,
+        prompt: args.prompt,
+        negative_prompt:
+          args.negativePrompt && args.negativePrompt.length >= 3 ? args.negativePrompt : undefined,
+        image: args.image,
+      })
+    );
+    const res = call.exchange?.response;
+    console.log('[deapi-tester] Boost price response:', res?.status, res?.text.slice(0, 300));
+    const price = call.value?.price;
+    return typeof price === 'number' ? price : undefined;
   } catch (err) {
     console.error('[deapi-tester] Boost price calculation failed:', err);
     return undefined;
   }
+}
+
+// Split a multipart FormData into the SDK's `data` (text fields, repeated keys
+// as arrays) and `files` (in their original order - order matters for ordered
+// reference lists such as `<Picture N>` bindings).
+function formDataToSdkParts(form: FormData): Pick<RequestOptions, 'data' | 'files'> {
+  const data: Record<string, FormValue> = {};
+  const files: Array<[string, File]> = [];
+  form.forEach((value, key) => {
+    if (typeof value !== 'string') {
+      files.push([key, value]);
+      return;
+    }
+    const existing = data[key];
+    if (existing === undefined || existing === null) {
+      data[key] = value;
+    } else if (Array.isArray(existing)) {
+      existing.push(value);
+    } else {
+      data[key] = [String(existing), value];
+    }
+  });
+  return { data, files };
+}
+
+// GET query params as the tester has always sent them: empty values dropped,
+// everything stringified.
+function toQuery(params: Record<string, JsonValue>, skip: string[] = []): Record<string, string> {
+  const query: Record<string, string> = {};
+  Object.entries(params).forEach(([key, value]) => {
+    if (skip.includes(key)) return;
+    if (value !== undefined && value !== null && value !== '') {
+      query[key] = String(value);
+    }
+  });
+  return query;
 }
 
 // POST /api/proxy - Proxy request to deAPI
@@ -181,11 +209,16 @@ export async function POST(request: Request) {
     });
 
     const url = config.apiUrl.replace(/\/$/, '') + targetPath;
-    const headers: Record<string, string> = {
-      'Authorization': `Bearer ${config.apiToken}`,
-    };
 
-    let fetchOptions: RequestInit;
+    // All deAPI traffic goes through the SDK (one attempt, raw traffic recorded).
+    const session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    const { client, recorder } = session;
+
+    // Body for the SDK's low-level request, plus a readable copy for the log.
+    // These headers are only the pre-send placeholder logged on the job stub;
+    // the recorded request (with the SDK's actual headers) replaces it below.
+    const headers: Record<string, string> = { Authorization: 'Bearer ***' };
+    let sendOptions: RequestOptions;
     let bodyForLog: JsonValue;
 
     if (endpoint.contentType === 'multipart' && formData) {
@@ -193,69 +226,32 @@ export async function POST(request: Request) {
       formData.delete('_endpointId');
       formData.delete('_priceCalc');
       formData.delete('_jobId');
-      fetchOptions = {
-        method: endpoint.method,
-        headers,
-        body: formData,
-      };
-      // Build readable FormData representation for logging
-      const formDataLog: Record<string, JsonValue> = {};
-      formData.forEach((value, key) => {
-        if (value instanceof File) {
-          // For files, show name and size
-          const fileInfo = `[File: ${value.name}, ${(value.size / 1024).toFixed(1)}KB]`;
-          // Handle multiple files with same key
-          if (formDataLog[key]) {
-            if (Array.isArray(formDataLog[key])) {
-              (formDataLog[key] as string[]).push(fileInfo);
-            } else {
-              formDataLog[key] = [formDataLog[key] as string, fileInfo];
-            }
-          } else {
-            formDataLog[key] = fileInfo;
-          }
-        } else {
-          formDataLog[key] = value;
-        }
-      });
-      bodyForLog = { _type: 'multipart/form-data', ...formDataLog };
+      sendOptions = formDataToSdkParts(formData);
+      bodyForLog = describeFormData(formData);
     } else {
       headers['Content-Type'] = 'application/json';
-      fetchOptions = {
-        method: endpoint.method,
-        headers,
-        body: endpoint.method === 'POST' ? JSON.stringify(params) : undefined,
-      };
+      sendOptions = endpoint.method === 'POST' ? { json: params } : {};
       bodyForLog = params;
     }
 
-    // Only paginate GETs — the flag is meaningless for a POST body, and a price
+    // Only paginate GETs - the flag is meaningless for a POST body, and a price
     // pre-calculation is a single POST regardless.
     const shouldFetchAllPages = fetchAllRequested && endpoint.method === 'GET' && !isPriceCalc;
 
     // Add query params for GET requests
     let finalUrl = url;
     if (endpoint.method === 'GET' && Object.keys(params).length > 0) {
-      const queryParams = new URLSearchParams();
-      Object.entries(params).forEach(([key, value]) => {
-        if (value !== undefined && value !== null && value !== '') {
-          queryParams.append(key, String(value));
-        }
-      });
-      finalUrl = url + '?' + queryParams.toString();
+      const query = toQuery(params);
+      sendOptions.params = query;
+      finalUrl = url + '?' + new URLSearchParams(query).toString();
     }
 
     // In "fetch all pages" mode the walker owns page/limit. Log the first page
     // it will actually request; `_tester.pages_fetched` on the response records
     // how many followed.
-    const pagedQuery: Record<string, string> = {};
+    let pagedQuery: Record<string, string> = {};
     if (shouldFetchAllPages) {
-      Object.entries(params).forEach(([key, value]) => {
-        if (key === 'page' || key === 'limit') return;
-        if (value !== undefined && value !== null && value !== '') {
-          pagedQuery[key] = String(value);
-        }
-      });
+      pagedQuery = toQuery(params, ['page', 'limit']);
       const firstPage = new URLSearchParams(pagedQuery);
       firstPage.set('limit', String(PAGE_LIMIT));
       firstPage.set('page', '1');
@@ -267,69 +263,54 @@ export async function POST(request: Request) {
     let estimateBreakdown: { base?: number; boost?: number } | undefined;
     if (!isPriceCalc && endpoint.hasPriceCalc && endpoint.priceCalcPath) {
       try {
-        const priceUrl = config.apiUrl.replace(/\/$/, '') + endpoint.priceCalcPath;
-        console.log('[deapi-tester] Fetching price from:', priceUrl);
+        console.log(
+          '[deapi-tester] Fetching price from:',
+          config.apiUrl.replace(/\/$/, '') + endpoint.priceCalcPath
+        );
 
-        let priceResponse: Response;
+        let priceOptions: RequestOptions;
         if (endpoint.contentType === 'multipart') {
           // The price endpoint validates the SAME payload as the main request,
-          // including uploaded file(s). Sending JSON with "[File: …]" placeholder
+          // including uploaded file(s). Sending JSON with "[File: ...]" placeholder
           // strings fails with 422 ("The image field must be a file."), so mirror
-          // the real multipart payload (fields + actual files). Build a fresh
-          // FormData (the original is reused for the main request below) and let
-          // fetch set the multipart boundary — do not set Content-Type manually.
-          const priceForm = new FormData();
+          // the real multipart payload (fields + actual files).
+          const priceData: Record<string, FormValue> = {};
           for (const [key, value] of Object.entries(params)) {
             if (fileEntries.some((f) => f.field === key)) continue; // skip file placeholders
             if (key === INLINE_BOOST_FIELD) continue; // not part of the /price contract
             if (value !== undefined && value !== null) {
-              priceForm.append(key, String(value));
+              priceData[key] = String(value);
             }
           }
           // Reference lists are quoted by count, not by upload.
           const pricePayload = buildPriceFilePayload(endpoint.params, fileEntries);
           for (const [name, count] of Object.entries(pricePayload.counts)) {
-            priceForm.append(name, String(count));
+            priceData[name] = String(count);
           }
-          for (const { field, file } of pricePayload.files) {
-            priceForm.append(field, file);
-          }
-          priceResponse = await fetch(priceUrl, {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${config.apiToken}` },
-            body: priceForm,
-          });
+          priceOptions = {
+            data: priceData,
+            files: pricePayload.files.map(({ field, file }): [string, File] => [field, file]),
+          };
         } else {
           const priceParams = { ...params };
           delete priceParams[INLINE_BOOST_FIELD]; // not part of the /price contract
-          priceResponse = await fetch(priceUrl, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${config.apiToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(priceParams),
-          });
+          priceOptions = { json: priceParams };
         }
 
-        // Parse defensively — a non-JSON price response (e.g. HTML error page)
-        // should not crash the whole request, just skip the estimate.
-        const priceText = await priceResponse.text();
-        let priceData;
-        try {
-          priceData = JSON.parse(priceText);
-        } catch {
-          priceData = null;
-        }
-        console.log(
-          '[deapi-tester] Price response:',
-          priceResponse.status,
-          priceData ?? priceText.slice(0, 300)
+        // A failed or non-JSON price response does not fail the request, it
+        // only skips the estimate.
+        const priceCall = await recorder.run(() =>
+          client.http.post<{ price?: number; data?: { price?: number } }>(
+            endpoint.priceCalcPath!,
+            priceOptions
+          )
         );
+        const priceRes = priceCall.exchange?.response;
+        console.log('[deapi-tester] Price response:', priceRes?.status, priceRes?.text.slice(0, 300));
         // Most price endpoints return { data: { price } }; prompt-enhancement
         // returns a top-level { price }.
-        const price = priceData?.data?.price ?? priceData?.price;
-        if (priceResponse.ok && price !== undefined) {
+        const price = priceCall.value?.data?.price ?? priceCall.value?.price;
+        if (priceCall.error === undefined && price !== undefined) {
           estimatedPrice = price;
         }
       } catch (priceErr) {
@@ -346,7 +327,7 @@ export async function POST(request: Request) {
       const modelSlug = typeof params.model === 'string' ? params.model : undefined;
       const promptText = typeof params.prompt === 'string' ? params.prompt : undefined;
       if (boostType && modelSlug && promptText) {
-        const boostPrice = await fetchInlineBoostPrice(config.apiUrl, config.apiToken, {
+        const boostPrice = await fetchInlineBoostPrice(session, {
           type: boostType,
           modelSlug,
           prompt: promptText,
@@ -414,71 +395,80 @@ export async function POST(request: Request) {
     // Make request to deAPI
     const controller = new AbortController();
     // The page walker makes up to MAX_PAGES sequential requests, so it gets a
-    // larger budget than a single call.
+    // larger budget than a single call (each attempt also has the SDK's 30 s).
     const timeoutId = setTimeout(() => controller.abort(), shouldFetchAllPages ? 60000 : 30000);
+    const firstExchangeIndex = recorder.exchanges.length;
 
     let rawResponse;
-    const rawResponseHeaders: Record<string, string> = {};
+    let rawResponseHeaders: Record<string, string> = {};
     let responseOk: boolean;
     let responseStatus: number;
 
-    if (shouldFetchAllPages) {
-      const paged = await fetchAllPages(url, config.apiToken, {
-        query: pagedQuery,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+    try {
+      if (shouldFetchAllPages) {
+        const paged = await fetchAllPages(session, targetPath, {
+          query: pagedQuery,
+          signal: controller.signal,
+        });
 
-      responseOk = paged.ok;
-      if (paged.ok) {
-        responseStatus = 200;
-        rawResponse = {
-          data: paged.data,
-          meta: paged.meta,
-          // Marker so the inspector never reads this as a verbatim API
-          // response — it is N page responses merged by the tester. `meta` is
-          // carried over from the LAST page, hence current_page === last_page.
-          _tester: {
-            merged_pages: true,
-            pages_fetched: paged.pagesFetched,
-            items: paged.data.length,
-            truncated: paged.truncated,
-          },
-        };
+        responseOk = paged.ok;
+        if (paged.ok) {
+          responseStatus = 200;
+          rawResponse = {
+            data: paged.data,
+            meta: paged.meta,
+            // Marker so the inspector never reads this as a verbatim API
+            // response - it is N page responses merged by the tester. `meta` is
+            // carried over from the LAST page, hence current_page === last_page.
+            _tester: {
+              merged_pages: true,
+              pages_fetched: paged.pagesFetched,
+              items: paged.data.length,
+              truncated: paged.truncated,
+            },
+          };
+        } else {
+          responseStatus = paged.status;
+          rawResponse = paged.body;
+        }
       } else {
-        responseStatus = paged.status;
-        rawResponse = paged.body;
-      }
-    } else {
-      const response = await fetch(finalUrl, {
-        ...fetchOptions,
-        signal: controller.signal,
-      });
+        // The SDK maps HTTP errors to typed errors; the recorder keeps the raw
+        // response either way, and that is what the tester reports. Only a
+        // request that got no HTTP response at all throws (-> outer catch).
+        const call = await recorder.run(() =>
+          client.http.request(endpoint.method, targetPath, { ...sendOptions, signal: controller.signal })
+        );
+        const response = call.exchange?.response;
+        if (!response) throw call.error ?? new Error('No response from API');
 
+        responseOk = response.ok;
+        responseStatus = response.status;
+
+        // deAPI (or a gateway/proxy in front of it) can return a non-JSON body on
+        // errors - an HTML 500/502 page, a plain string. Parse defensively so we
+        // surface the real HTTP status + a body snippet instead.
+        try {
+          rawResponse = JSON.parse(response.text);
+        } catch {
+          rawResponse = {
+            error: `Non-JSON response from API (HTTP ${response.status})`,
+            status: response.status,
+            body: response.text.slice(0, 4000),
+          };
+        }
+
+        // Response headers so the UI can optionally display them
+        rawResponseHeaders = response.headers;
+      }
+    } finally {
       clearTimeout(timeoutId);
-
-      responseOk = response.ok;
-      responseStatus = response.status;
-
-      // deAPI (or a gateway/proxy in front of it) can return a non-JSON body on
-      // errors — an HTML 500/502 page, a plain string. response.json() would throw
-      // a cryptic "Unexpected token '<'". Read the body as text and parse
-      // defensively so we surface the real HTTP status + a body snippet instead.
-      const responseText = await response.text();
-      try {
-        rawResponse = JSON.parse(responseText);
-      } catch {
-        rawResponse = {
-          error: `Non-JSON response from API (HTTP ${response.status})`,
-          status: response.status,
-          body: responseText.slice(0, 4000),
-        };
+      // Log what the SDK actually sent (first request of this call) in place of
+      // the pre-send placeholder.
+      const sent = recorder.exchanges[firstExchangeIndex]?.request;
+      if (sent) {
+        job.rawRequest = sent;
+        updateJob(jobId, { rawRequest: sent });
       }
-
-      // Capture response headers so the UI can optionally display them
-      response.headers.forEach((value, key) => {
-        rawResponseHeaders[key] = value;
-      });
     }
 
     // Update job with response
@@ -537,7 +527,7 @@ export async function POST(request: Request) {
       const modelSlug = typeof params.model === 'string' ? params.model : undefined;
       const promptText = typeof params.prompt === 'string' ? params.prompt : undefined;
       if (boostType && modelSlug && promptText) {
-        const boostPrice = await fetchInlineBoostPrice(config.apiUrl, config.apiToken, {
+        const boostPrice = await fetchInlineBoostPrice(session, {
           type: boostType,
           modelSlug,
           prompt: promptText,

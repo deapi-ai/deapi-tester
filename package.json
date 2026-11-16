@@ -37,6 +37,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "deapi-sdk": "file:../deapi-sdk-ts",
     "lucide-react": "^0.563.0",
     "next": "^15.5.12",
     "pusher-js": "^8.5.0",

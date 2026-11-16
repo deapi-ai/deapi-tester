@@ -1,4 +1,5 @@
 import { loadConfig } from '@/lib/config';
+import { createDeapiClient, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
 import { updateJob, getJobByRequestId } from '@/lib/storage';
 import { Job } from '@/lib/types';
 
@@ -51,22 +52,28 @@ export async function GET(
   }
 
   try {
-    const url = `${config.apiUrl.replace(/\/$/, '')}/jobs/${requestId}`;
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${config.apiToken}`,
-        Accept: 'application/json',
-      },
+    // SDK `jobs.status()` (GET /jobs/{id}). The raw payload is persisted and
+    // returned unchanged; a payload the SDK's parser rejects (TypeError) is
+    // still passed through raw, like an HTTP error body.
+    const { client, recorder } = createDeapiClient({
+      apiUrl: config.apiUrl,
+      apiToken: config.apiToken,
     });
+    const call = await recorder.run(() => client.jobs.status(requestId));
+    const response = call.exchange?.response;
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      return new Response(JSON.stringify(data), {
+    if (response && !response.ok) {
+      return new Response(JSON.stringify(parseResponseText(response)), {
         status: response.status,
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (!response || (call.error !== undefined && !(call.error instanceof TypeError))) {
+      throw call.error ?? new Error('No response from API');
+    }
+
+    // The SDK already validated this is JSON; keep the loose raw shape as before.
+    const data = JSON.parse(response.text);
 
     // Persist to history. deAPI status values: pending, processing, done, error.
     const job = getJobByRequestId(requestId);
@@ -132,8 +139,7 @@ export async function GET(
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return new Response(JSON.stringify({ error: message }), {
+    return new Response(JSON.stringify({ error: errorMessage(error) }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' },
     });

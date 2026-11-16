@@ -32,7 +32,7 @@ deapi-tester/
 │   ├── lib/
 │   │   ├── endpoint-registry.ts        # All deAPI endpoint definitions
 │   │   ├── storage.ts                  # JSON file operations
-│   │   ├── deapi-client.ts             # HTTP client for deAPI
+│   │   ├── deapi-sdk.ts                # deAPI SDK (`deapi-sdk`) client per profile + raw traffic recorder
 │   │   ├── config.ts                   # Configuration management
 │   │   ├── types.ts                    # Shared types
 │   │   ├── constants.ts                # Shared constants (status colors, icons)
