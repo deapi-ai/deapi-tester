@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
 import { createDeapiClient, DeapiSession, describeFormData } from '@/lib/deapi-sdk';
-import type { FormValue, RequestOptions } from 'deapi-sdk';
+import type { RequestOptions } from 'deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
 import { getEndpointById } from '@/lib/endpoint-registry';
@@ -48,29 +48,6 @@ async function fetchInlineBoostPrice(
     console.error('[deapi-tester] Boost price calculation failed:', err);
     return undefined;
   }
-}
-
-// Split a multipart FormData into the SDK's `data` (text fields, repeated keys
-// as arrays) and `files` (in their original order - order matters for ordered
-// reference lists such as `<Picture N>` bindings).
-function formDataToSdkParts(form: FormData): Pick<RequestOptions, 'data' | 'files'> {
-  const data: Record<string, FormValue> = {};
-  const files: Array<[string, File]> = [];
-  form.forEach((value, key) => {
-    if (typeof value !== 'string') {
-      files.push([key, value]);
-      return;
-    }
-    const existing = data[key];
-    if (existing === undefined || existing === null) {
-      data[key] = value;
-    } else if (Array.isArray(existing)) {
-      existing.push(value);
-    } else {
-      data[key] = [String(existing), value];
-    }
-  });
-  return { data, files };
 }
 
 // GET query params as the tester has always sent them: empty values dropped,
@@ -226,7 +203,9 @@ export async function POST(request: Request) {
       formData.delete('_endpointId');
       formData.delete('_priceCalc');
       formData.delete('_jobId');
-      sendOptions = formDataToSdkParts(formData);
+      // Sent unchanged as the SDK's raw `body`: stays multipart even without
+      // files, with the original field order (ordered reference lists).
+      sendOptions = { body: formData };
       bodyForLog = describeFormData(formData);
     } else {
       headers['Content-Type'] = 'application/json';
@@ -273,24 +252,25 @@ export async function POST(request: Request) {
           // The price endpoint validates the SAME payload as the main request,
           // including uploaded file(s). Sending JSON with "[File: ...]" placeholder
           // strings fails with 422 ("The image field must be a file."), so mirror
-          // the real multipart payload (fields + actual files).
-          const priceData: Record<string, FormValue> = {};
+          // the real multipart payload (fields + actual files). Built as FormData
+          // and passed as the raw `body` so it stays multipart even without files.
+          const priceForm = new FormData();
           for (const [key, value] of Object.entries(params)) {
             if (fileEntries.some((f) => f.field === key)) continue; // skip file placeholders
             if (key === INLINE_BOOST_FIELD) continue; // not part of the /price contract
             if (value !== undefined && value !== null) {
-              priceData[key] = String(value);
+              priceForm.append(key, String(value));
             }
           }
           // Reference lists are quoted by count, not by upload.
           const pricePayload = buildPriceFilePayload(endpoint.params, fileEntries);
           for (const [name, count] of Object.entries(pricePayload.counts)) {
-            priceData[name] = String(count);
+            priceForm.append(name, String(count));
           }
-          priceOptions = {
-            data: priceData,
-            files: pricePayload.files.map(({ field, file }): [string, File] => [field, file]),
-          };
+          for (const { field, file } of pricePayload.files) {
+            priceForm.append(field, file);
+          }
+          priceOptions = { body: priceForm };
         } else {
           const priceParams = { ...params };
           delete priceParams[INLINE_BOOST_FIELD]; // not part of the /price contract

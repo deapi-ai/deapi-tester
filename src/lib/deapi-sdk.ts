@@ -13,7 +13,6 @@
 //
 // Server-only: never import this from a client component (the token lives here).
 import { DeapiClient, DeapiError, type FetchLike } from 'deapi-sdk';
-import { loadConfig } from './config';
 import { JsonValue } from './types';
 
 // The SDK takes the API ORIGIN and adds this prefix itself; tester profiles
@@ -112,7 +111,9 @@ function maskHeaders(headers: Record<string, string>): Record<string, string> {
   return out;
 }
 
-// Records every HTTP exchange the SDK makes through the injected fetch.
+// Records every HTTP exchange the SDK makes through the injected fetch. (The
+// SDK's `onResponse` hook only sees status + headers; the inspector also needs
+// the request body and the raw response text, so this stays a fetch wrapper.)
 export class TrafficRecorder {
   readonly exchanges: RecordedExchange[] = [];
 
@@ -202,7 +203,26 @@ export interface CreateClientOptions {
   timeout?: number;
 }
 
+// Profile-level validation, so a bad profile reads as such in the UI instead of
+// as an SDK option error (the SDK validates `baseUrl` / `apiKey` on its own too).
+function checkProfile(apiUrl: string, apiToken: string): void {
+  if (!apiToken.trim()) throw new Error('API token not configured');
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(apiUrl.trim());
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    throw new Error(
+      `Invalid API URL "${apiUrl}": expected an absolute http(s) URL such as https://api.deapi.ai/api/v2`
+    );
+  }
+}
+
+// Throws a readable Error for a bad profile (empty token, malformed API URL).
 export function createDeapiClient(options: CreateClientOptions): DeapiSession {
+  checkProfile(options.apiUrl, options.apiToken);
   const { baseUrl, rewriteUrl } = resolveSdkBase(options.apiUrl);
   const recorder = new TrafficRecorder(rewriteUrl);
   const client = new DeapiClient({
@@ -217,15 +237,6 @@ export function createDeapiClient(options: CreateClientOptions): DeapiSession {
     },
   });
   return { client, recorder };
-}
-
-// Client for the active profile. The caller must check the token first (the
-// SDK would otherwise fall back to the DEAPI_API_KEY env var or throw).
-export function createActiveProfileClient(
-  options: Omit<CreateClientOptions, 'apiUrl' | 'apiToken'> = {}
-): DeapiSession {
-  const config = loadConfig();
-  return createDeapiClient({ ...options, apiUrl: config.apiUrl, apiToken: config.apiToken });
 }
 
 // Parse a raw response body the way the tester always has: JSON when it is,
