@@ -9,25 +9,16 @@ function generateProfileId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
-// Known WebSocket (Pusher/soketi) presets per environment, matched against the
-// profile's apiUrl host. Lets a profile auto-fill its WS connection so the user
-// only needs to add the dashboard clientId. Order matters (most specific first).
+// Known WebSocket (Pusher/soketi) preset, matched against the profile's apiUrl
+// host. Lets a production profile auto-fill its WS connection so the user only
+// needs to add the dashboard clientId. Any other environment is configured by
+// typing its WS key/host into the profile's WebSocket section.
 interface WsPreset {
   match: (host: string) => boolean;
   ws: Pick<ConfigProfile, 'wsKey' | 'wsHost' | 'wsPort' | 'wsForceTLS' | 'wsCluster'>;
 }
 
 const WS_PRESETS: WsPreset[] = [
-  {
-    // Sandbox (…sandbox.deapi.dev)
-    match: (host) => host.includes('sandbox'),
-    ws: { wsKey: 'depin-api-dev-key', wsHost: 'soketi-depin-api.sandbox.deapi.dev', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
-  {
-    // Dev (…ghash.dev)
-    match: (host) => host.includes('ghash.dev'),
-    ws: { wsKey: 'depin-api-dev-key', wsHost: 'depin-soketi-dev.ghash.dev', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
   {
     // Production (api.deapi.ai)
     match: (host) => host.includes('deapi.ai'),

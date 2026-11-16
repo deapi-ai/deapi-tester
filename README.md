@@ -125,7 +125,7 @@ Job status is delivered in real time over deAPI's WebSocket (a Pusher-compatible
 - **WebSocket = primary.** Live `processing` → `done` status, progress, and image previews stream over the socket. The connection indicator sits in the header, left of the balance: **WS live / connecting / down / off**.
 - **Polling = fallback.** A slow reconciliation poll runs only when the socket is quiet (configurable via the **Fallback poll interval** setting, default 10s). It is also what surfaces **failures**, which deAPI delivers via webhooks rather than over the socket.
 - **What you need to enable it:** the per-profile **API token** plus a **Client ID** (your private channel `private-client.{id}`), taken from the [deAPI dashboard](https://app.deapi.ai). Add the Client ID in **Settings → edit profile → WebSocket**. Without a Client ID, the profile simply runs on polling — nothing breaks.
-- **Per-environment connection** (key, host, port) **auto-fills** from the profile's API URL (production / dev / sandbox presets), so in most cases the Client ID is the only field you add. All of these are editable in the profile's WebSocket section.
+- **Per-environment connection** (key, host, port) **auto-fills** from the profile's API URL for production (the built-in preset), so in most cases the Client ID is the only field you add. All of these are editable in the profile's WebSocket section; for any other environment, enter its WebSocket key and host there.
 
 > WebSocket settings are non-secret and stored per profile in `data/config.json`; the private-channel auth is proxied through the backend (`/api/ws-auth`) so the API token never leaves the server.
 
