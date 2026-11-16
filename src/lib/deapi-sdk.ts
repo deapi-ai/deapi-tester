@@ -256,9 +256,9 @@ export function parseResponseText(response: RecordedResponse): JsonValue {
 
 // The tester's error message convention: body.error, then body.message, then
 // "HTTP <status>". (The SDK prefers `message`; the UI has always shown `error`.)
-export function apiErrorMessage(body: JsonValue, status: number): string {
+export function apiErrorMessage(body: unknown, status: number): string {
   if (body && typeof body === 'object' && !Array.isArray(body)) {
-    const { error, message } = body;
+    const { error, message } = body as Record<string, unknown>;
     if (typeof error === 'string' && error) return error;
     if (typeof message === 'string' && message) return message;
   }

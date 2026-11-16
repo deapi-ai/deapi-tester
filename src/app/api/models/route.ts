@@ -1,45 +1,41 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, createDeapiClient, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
+import { apiErrorMessage, createDeapiClient, errorMessage } from '@/lib/deapi-sdk';
+import { fetchAllPages } from '@/lib/pagination';
 
 // Force dynamic to prevent caching - config can change
 export const dynamic = 'force-dynamic';
 
-// GET /api/models - The full deAPI model catalogue via the SDK's
-// `models.listAll()`, which walks every page (deAPI caps `limit` at 50, so a
-// single request can never hold them all). Uses the SDK's retry policy: this is
-// a background catalogue load, not a request the user is inspecting.
+// GET /api/models - The full deAPI model catalogue. Walks every page (see
+// lib/pagination; deAPI caps `limit` at 50, so a single request can never hold
+// them all) through the SDK's low-level HTTP client.
+//
+// Deliberately NOT `client.models.listAll()`: that validates every model, so one
+// malformed entry would fail the whole catalogue. The tester passes the raw
+// models through, as it always has. One attempt per page (no retries): a 429
+// is reported at once instead of being slept on.
 export async function GET() {
   try {
     const config = loadConfig();
 
-    if (!config.apiToken) {
+    if (!config.apiToken.trim()) {
       return NextResponse.json(
         { error: 'API token not configured' },
         { status: 401 }
       );
     }
 
-    const { client, recorder } = createDeapiClient({
-      apiUrl: config.apiUrl,
-      apiToken: config.apiToken,
-      maxRetries: 'sdk-default',
-    });
-    const call = await recorder.run(() => client.models.listAll());
-    const response = call.exchange?.response;
+    const session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    const result = await fetchAllPages(session, '/models');
 
-    if (call.error !== undefined) {
-      if (response && !response.ok) {
-        return NextResponse.json(
-          { error: apiErrorMessage(parseResponseText(response), response.status) },
-          { status: response.status }
-        );
-      }
-      // A 2xx the SDK could not use (e.g. non-JSON from a gateway).
-      return NextResponse.json({ error: errorMessage(call.error) }, { status: 502 });
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: apiErrorMessage(result.body, result.status) },
+        { status: result.status }
+      );
     }
 
-    return NextResponse.json({ data: call.value }, {
+    return NextResponse.json({ data: result.data, meta: result.meta }, {
       headers: {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },

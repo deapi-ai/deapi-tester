@@ -34,7 +34,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "leak-check": "node scripts/leak-check.mjs",
+    "leak-check:all": "node scripts/leak-check.mjs --all",
+    "hooks:install": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
     "deapi-sdk": "file:../deapi-sdk-ts",

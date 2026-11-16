@@ -44,7 +44,7 @@ export async function GET(
   const { id: requestId } = await params;
   const config = loadConfig();
 
-  if (!config.apiToken) {
+  if (!config.apiToken.trim()) {
     return new Response(JSON.stringify({ error: 'API token not configured' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },

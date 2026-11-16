@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   try {
     const config = loadConfig();
 
-    if (!config.apiToken) {
+    if (!config.apiToken.trim()) {
       return NextResponse.json(
         { error: 'API token not configured' },
         { status: 401 }

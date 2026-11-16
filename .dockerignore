@@ -4,9 +4,14 @@ node_modules
 .github
 .claude
 .vscode
-.env*.local
-data/config.json
-data/history.json
+# Secrets and local state never go into the image (config.json holds the API
+# token; the compose file mounts data/ and output/ at runtime instead).
+.env*
+!.env.example
+!.env.local.example
+data/*.json
+!data/config.example.json
+data/uploads
 output
 *.md
 !README.md

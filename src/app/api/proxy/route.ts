@@ -105,6 +105,15 @@ export async function POST(request: Request) {
     // it so the job updates in place instead of creating a duplicate row.
     const providedJobId = typeof params._jobId === 'string' ? params._jobId : undefined;
     delete params._jobId;
+    // From here on the stub must never be left in 'sending': the outer catch and
+    // every early return below mark it failed.
+    persistedJobId = providedJobId;
+    const failEarly = (error: string, status: number) => {
+      if (providedJobId) {
+        updateJob(providedJobId, { status: 'failed', error, completedAt: new Date().toISOString() });
+      }
+      return NextResponse.json({ error }, { status });
+    };
 
     // Tester-only control: walk every page of a paginated GET and merge the
     // results into one response. deAPI caps `limit` at 50, so this is the only
@@ -116,10 +125,7 @@ export async function POST(request: Request) {
     // Validate endpoint
     const endpoint = getEndpointById(endpointId);
     if (!endpoint) {
-      return NextResponse.json(
-        { error: `Unknown endpoint: ${endpointId}` },
-        { status: 400 }
-      );
+      return failEarly(`Unknown endpoint: ${endpointId}`, 400);
     }
 
     // A quote either way: the "Check Price" button on a generation form, or an
@@ -156,19 +162,13 @@ export async function POST(request: Request) {
 
     // For price calculation, check if endpoint supports it
     if (isPriceCalc && (!endpoint.hasPriceCalc || !endpoint.priceCalcPath)) {
-      return NextResponse.json(
-        { error: 'Endpoint does not support price calculation' },
-        { status: 400 }
-      );
+      return failEarly('Endpoint does not support price calculation', 400);
     }
 
     // Load config
     const config = loadConfig();
-    if (!config.apiToken) {
-      return NextResponse.json(
-        { error: 'API token not configured. Please set your token in settings.' },
-        { status: 401 }
-      );
+    if (!config.apiToken.trim()) {
+      return failEarly('API token not configured. Please set your token in settings.', 401);
     }
 
     // Build request - use priceCalcPath if price calculation mode
@@ -188,7 +188,13 @@ export async function POST(request: Request) {
     const url = config.apiUrl.replace(/\/$/, '') + targetPath;
 
     // All deAPI traffic goes through the SDK (one attempt, raw traffic recorded).
-    const session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    let session: DeapiSession;
+    try {
+      session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    } catch (err) {
+      // A malformed profile API URL: a settings problem, not a server fault.
+      return failEarly(err instanceof Error ? err.message : 'Invalid API configuration', 400);
+    }
     const { client, recorder } = session;
 
     // Body for the SDK's low-level request, plus a readable copy for the log.
