@@ -24,9 +24,9 @@ const gitOr = (fallback, ...a) => {
 
 const SKIP = [/(^|\/)scripts\/leak-check\.mjs$/, /\.(png|jpe?g|gif|webp|mp3|mp4|wav|ico|woff2?|ttf|eot)$/i];
 const LOCKFILE = /(^|\/)package-lock\.json$/;
-/** File names that must never be committed or published (the example env file is allowed). */
+/** File names that must never be committed or published (`.env.example` / `.env.<name>.example` templates are allowed). */
 const FORBIDDEN_FILES =
-  /(^|\/)(\.env(?!\.example$)(\..*)?|\.envrc|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|keystore)|credentials[^/]*\.json|\.claude\/settings\.local\.json)$/i;
+  /(^|\/)(\.env(?!(?:\.[\w-]+)?\.example$)(\..*)?|\.envrc|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|keystore)|credentials[^/]*\.json|\.claude\/settings\.local\.json)$/i;
 
 const RULES = [
   // DeAPI keys (placeholders such as sk-dp-<id>-<secret> are allowed)
