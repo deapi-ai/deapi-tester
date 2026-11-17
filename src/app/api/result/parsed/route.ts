@@ -30,18 +30,12 @@ function cap(text: string) {
   return { size, truncated: size > MAX_BYTES, text: size > MAX_BYTES ? text.slice(0, MAX_BYTES) : text };
 }
 
-// SDK Transcript -> the tester's AsrTranscription. The SDK keeps unknown
-// segment / word fields; `language_probability` it does not keep, so it is read
-// from the raw document.
+// SDK Transcript -> the tester's AsrTranscription. The SDK keeps unknown fields
+// (e.g. `language_probability`, segment `avg_logprob`, word `chars`).
 function toAsr(t: Transcript): AsrTranscription | null {
   if (t.format !== 'json') return null;
-  let languageProbability: number | undefined;
-  try {
-    const doc = JSON.parse(t.raw) as Record<string, unknown>;
-    if (typeof doc.language_probability === 'number') languageProbability = doc.language_probability;
-  } catch {
-    languageProbability = undefined;
-  }
+  const languageProbability =
+    typeof t.language_probability === 'number' ? t.language_probability : undefined;
   const segments: AsrSegment[] = t.segments.map((seg) => ({
     ...seg,
     start: seg.start ?? 0,
@@ -66,9 +60,8 @@ function toAsr(t: Transcript): AsrTranscription | null {
   };
 }
 
-// SDK VideoDescription -> the tester's VideoDescriptionResult. The SDK reads
-// `merged` as a boolean; the tester shows it only as a count (×N), so a
-// boolean is dropped.
+// SDK VideoDescription -> the tester's VideoDescriptionResult. `merged` may be
+// a boolean flag or a count; the panel shows counts (×N), so a boolean is dropped.
 function toDescription(d: VideoDescription): VideoDescriptionResult {
   return {
     ...d,
@@ -88,7 +81,8 @@ function toDescription(d: VideoDescription): VideoDescriptionResult {
 // (client.transcription.getTranscript / client.video.getDescription): inline
 // `result` when the job has one, else a download of `result_url` WITHOUT the
 // API key. Returns the raw text too, for the "Raw JSON" view. When the SDK
-// cannot parse the document, `parsed` is null and `sdkError` says why.
+// rejects the document as invalid, `parsed` is null and `sdkError` says why
+// (the panel then shows the raw text with that error).
 export async function GET(request: Request) {
   const search = new URL(request.url).searchParams;
   const kind = search.get('kind');
@@ -128,8 +122,8 @@ export async function GET(request: Request) {
         : downloaded()?.text ?? '';
       return NextResponse.json({ sdkMethod, inline, ...cap(text), parsed: toDescription(description) });
     } catch (err) {
-      // The document arrived but the SDK rejected its shape: hand back the raw
-      // text so the panel can still show it.
+      // The document arrived but is not a valid description: hand back the
+      // raw text with the SDK's error.
       const res = downloaded();
       const text = inline ? String(result.result) : res?.ok ? res.text : undefined;
       if (text === undefined) throw err;

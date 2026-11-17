@@ -28,8 +28,8 @@ interface LoadedResult {
   truncated: boolean;
   inline: boolean;
   parsed: VideoDescriptionResult | null;
-  // Set when the SDK could not parse the document (then `parsed` comes from
-  // the tester's lenient fallback below, if it can read it at all).
+  // Set when the SDK rejected the document as invalid (`parsed` is then null
+  // and the raw text is shown).
   sdkError?: string;
 }
 
@@ -39,21 +39,6 @@ type View = 'events' | 'scenes' | 'meta' | 'raw';
 // source ended early (truncated upload/download): the index covers less than
 // the header claimed. Below it is rounding noise.
 const SHORT_DECODE_TOLERANCE_S = 0.5;
-
-// Fallback only, for documents the SDK's parser rejects (see sdkError): deAPI
-// validates `events` (numeric start/end + description) before it stores the
-// document; `scenes` and `meta` are carried through from the worker as-is.
-function parseDescription(text: string): VideoDescriptionResult | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const obj = value as Record<string, unknown>;
-    if (!Array.isArray(obj.events)) return null;
-    return obj as unknown as VideoDescriptionResult;
-  } catch {
-    return null;
-  }
-}
 
 function eventsAsText(events: VideoDescriptionEvent[]): string {
   return events
@@ -180,7 +165,7 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
         size: data.size,
         truncated: data.truncated,
         inline: data.inline === true,
-        parsed: data.parsed ?? parseDescription(data.text),
+        parsed: data.parsed ?? null,
         sdkError: data.sdkError,
       });
     } catch (err) {
@@ -303,7 +288,7 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
             {error && <p className="text-[10px] text-red-400 font-mono">{error}</p>}
             {result?.sdkError && (
               <p className="text-[10px] text-amber-300 font-mono">
-                SDK could not parse this document ({result.sdkError}); shown with the tester&apos;s lenient reader.
+                Not a valid video description ({result.sdkError}); showing the raw document.
               </p>
             )}
 
