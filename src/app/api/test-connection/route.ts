@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadFullConfig } from '@/lib/config';
-import { apiErrorMessage, createDeapiClient, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
+import { createDeapiClient, DeapiError, errorMessage, typedErrorMessage } from '@/lib/deapi-sdk';
 
 // POST /api/test-connection - Verify a profile's API URL + token reach a live
 // deAPI by listing /models through the SDK. Used by the settings drawer BEFORE saving a profile,
@@ -36,36 +36,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: 0, error: 'No API token to test with' });
     }
 
-    // One attempt, 15 s: report the real first answer quickly.
-    const { client, recorder } = createDeapiClient({ apiUrl, apiToken: token, timeout: 15000 });
-    let call;
+    // One attempt, 15 s: report the real first answer quickly. Decided by the
+    // SDK call alone (its typed error, or a parsed models page); no recording.
+    const { client } = createDeapiClient({ apiUrl, apiToken: token, timeout: 15000, record: false });
     try {
-      call = await recorder.run(() => client.models.list({ limit: 1 }));
+      await client.models.list({ limit: 1 });
+      return NextResponse.json({ ok: true, status: 200 });
     } catch (err) {
-      // No HTTP response at all (DNS, refused, timeout, malformed URL).
+      if (err instanceof DeapiError && err.statusCode !== undefined) {
+        if (err.statusCode >= 400) {
+          return NextResponse.json({ ok: false, status: err.statusCode, error: typedErrorMessage(err) });
+        }
+        // A 2xx that is not JSON: usually a URL pointing at a web page, not the API.
+        return NextResponse.json({ ok: false, status: err.statusCode, error: `Not a deAPI response: ${err.message}` });
+      }
+      if (err instanceof TypeError) {
+        // JSON, but not a models list.
+        return NextResponse.json({ ok: false, status: 200, error: `Not a deAPI response: ${err.message}` });
+      }
+      // No HTTP response at all (DNS, refused, timeout).
       return NextResponse.json({ ok: false, status: 0, error: `Cannot reach API: ${errorMessage(err)}` });
     }
-
-    const response = call.exchange?.response;
-    if (response && !response.ok) {
-      // The body may be non-JSON (e.g. an HTML 404 page); extract a message best-effort.
-      return NextResponse.json({
-        ok: false,
-        status: response.status,
-        error: apiErrorMessage(parseResponseText(response), response.status),
-      });
-    }
-    if (call.error !== undefined || !response) {
-      // A 2xx that is not a models list — usually a URL that points at a web
-      // page instead of the API.
-      return NextResponse.json({
-        ok: false,
-        status: response?.status ?? 0,
-        error: `Not a deAPI response: ${errorMessage(call.error)}`,
-      });
-    }
-
-    return NextResponse.json({ ok: true, status: response.status });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json({ ok: false, status: 0, error: message });

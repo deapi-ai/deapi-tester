@@ -140,7 +140,9 @@ All deAPI traffic goes through the official TypeScript SDK (`deapi-sdk`). **Sett
 - **Raw HTTP**: every endpoint goes through the SDK's low-level `client.http.request` exactly as the form values are, with no SDK validation.
 - **SDK: fill model defaults** (default on, SDK transport only): unset width / height / steps / ... are filled from the model card by the SDK. The Raw panel shows the body actually sent, which fields the SDK added, and the catalogue request it made for them.
 
-`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`).
+In the SDK transport the tester is **SDK-first**: success, status codes, error messages, request IDs, prices, balances and job status fields come from the SDK's typed return values and typed errors; the recorded raw traffic only feeds the inspector.
+
+`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`); `node scripts/check-sdk-first.mjs` checks that the balance and job-status payloads come from the SDK even when nothing is recorded.
 
 ### Webhooks
 

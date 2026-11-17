@@ -1,19 +1,19 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
+import { apiErrorMessage, DeapiError, getDeapiSession, errorMessage, typedErrorMessage } from '@/lib/deapi-sdk';
 import { fetchAllPages } from '@/lib/pagination';
+import { asJson } from '@/lib/proxy-sdk';
 
 // Force dynamic to prevent caching - config can change
 export const dynamic = 'force-dynamic';
 
-// GET /api/models - The full deAPI model catalogue. Walks every page (see
-// lib/pagination; deAPI caps `limit` at 50, so a single request can never hold
-// them all) through the SDK's low-level HTTP client.
+// GET /api/models - The full deAPI model catalogue (deAPI caps `limit` at 50,
+// so every page is walked). One attempt per page: a 429 is reported at once.
 //
-// Deliberately NOT `client.models.listAll()`: that validates every model, so one
-// malformed entry would fail the whole catalogue. The tester passes the raw
-// models through, as it always has. One attempt per page (no retries): a 429
-// is reported at once instead of being slept on.
+// sdk transport: the SDK's ModelInfo list from `client.models.listAll()`. If the
+// SDK rejects the catalogue's shape (e.g. one malformed model), the route falls
+// back to the raw page walk so the UI keeps a catalogue, and says so in
+// `warning`. raw transport: the raw page walk (lib/pagination).
 export async function GET() {
   try {
     const config = loadConfig();
@@ -26,6 +26,23 @@ export async function GET() {
     }
 
     const session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    const headers = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
+    let warning: string | undefined;
+
+    if (config.apiTransport === 'sdk') {
+      try {
+        const models = await session.recorder.scope(() => session.client.models.listAll());
+        return NextResponse.json({ data: asJson(models) }, { headers });
+      } catch (err) {
+        if (err instanceof DeapiError && err.statusCode !== undefined && err.statusCode >= 400) {
+          return NextResponse.json({ error: typedErrorMessage(err) }, { status: err.statusCode });
+        }
+        if (err instanceof Error && (err.name === 'NetworkError' || err.name === 'AbortError')) throw err;
+        warning = `SDK could not read the catalogue (${errorMessage(err)}); showing the raw list`;
+        console.warn(`[deapi-tester] ${warning}`);
+      }
+    }
+
     const result = await fetchAllPages(session, '/models');
 
     if (!result.ok) {
@@ -35,11 +52,7 @@ export async function GET() {
       );
     }
 
-    return NextResponse.json({ data: result.data, meta: result.meta }, {
-      headers: {
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-      },
-    });
+    return NextResponse.json({ data: result.data, meta: result.meta, ...(warning ? { warning } : {}) }, { headers });
   } catch (error) {
     console.error('[deapi-tester] GET /api/models error:', error);
     return NextResponse.json(

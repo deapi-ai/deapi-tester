@@ -1,4 +1,4 @@
-import { DeapiSession, parseResponseText } from './deapi-sdk';
+import { DeapiError, DeapiSession, parseResponseText } from './deapi-sdk';
 
 // Shared pagination walker for deAPI list endpoints.
 //
@@ -68,13 +68,17 @@ export async function fetchAllPages(
     const call = await recorder.run(() =>
       client.http.get<unknown>(path, { params: query, signal: options?.signal })
     );
-    const response = call.exchange?.response;
-    if (call.error !== undefined && response) {
-      // A 200 that isn't JSON is an upstream fault, not a client error.
-      const body = parseResponseText(response);
+    if (call.error !== undefined) {
+      // The page's body for the caller: recorded raw text when there is one,
+      // else the SDK error's parsed body. A 200 that isn't JSON is an upstream
+      // fault, not a client error.
+      const response = call.exchange?.response;
+      const err = call.error instanceof DeapiError ? call.error : undefined;
+      const status = response?.status ?? err?.statusCode ?? 502;
+      const body = response ? parseResponseText(response) : (err?.body ?? { error: err?.message ?? 'Request failed' });
       return {
         ok: false,
-        status: response.ok ? 502 : response.status,
+        status: status >= 400 ? status : 502,
         body: (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>,
       };
     }

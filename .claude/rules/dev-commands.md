@@ -15,9 +15,10 @@ npm run lint     # Run ESLint
 npx tsc --noEmit                      # Type check
 npm run lint                          # ESLint
 node scripts/check-sdk-dispatch.mjs   # Every registry endpoint mapped to a typed SDK method (or raw)
+node scripts/check-sdk-first.mjs      # Balance / job-status payloads come from the SDK, also with nothing recorded
 node scripts/leak-check.mjs --all     # Secrets / private data scan (also runs as the pre-commit hook)
 ```
-`check-sdk-dispatch` is a plain node script, not an npm script: package.json cannot be
+The `check-*` scripts are plain node scripts, not npm scripts: package.json cannot be
 committed while its `deapi-sdk` dependency is a local `file:` path (the leak-check hook blocks it).
 
 ## Dev Server Management

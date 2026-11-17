@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, getDeapiSession, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
+import { getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
+import { balanceCore } from '@/lib/route-core';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { Job } from '@/lib/types';
 
 // Force dynamic to prevent caching - config can change
 export const dynamic = 'force-dynamic';
 
-// GET /api/balance - Account balance via the SDK's `client.balance()`
-// (GET /account/balance). The raw API payload is returned unchanged so the UI
-// reads it exactly as before.
+// GET /api/balance - Account balance. sdk transport: the SDK's Balance from
+// `client.balance()` (the raw body only goes to the history row's inspector);
+// raw transport: GET /account/balance as sent. See lib/route-core.
 export async function GET(request: Request) {
   // Check if job creation is requested
   const url = new URL(request.url);
@@ -48,52 +49,16 @@ export async function GET(request: Request) {
       addJob(job);
     }
 
-    const { client, recorder } = getDeapiSession({
-      apiUrl: config.apiUrl,
-      apiToken: config.apiToken,
-    });
-    // Network failures (no HTTP response) throw out of run() to the catch below.
-    const call = await recorder.run(() => client.balance());
-    const exchange = call.exchange;
-    const response = exchange?.response;
-    const data = response ? parseResponseText(response) : null;
-    const recorded = exchange
-      ? { rawRequest: exchange.request, rawResponseHeaders: response?.headers }
-      : {};
+    const session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    // Network failures (no HTTP response) throw to the catch below.
+    const result = await balanceCore(session, config.apiTransport);
 
-    if (response && !response.ok) {
-      const message = apiErrorMessage(data, response.status);
-      if (jobId) {
-        updateJob(jobId, {
-          ...recorded,
-          rawResponse: data,
-          status: 'failed',
-          error: message,
-          completedAt: new Date().toISOString(),
-        });
-      }
-      return NextResponse.json({ error: message }, { status: response.status });
-    }
-
-    // A non-JSON 2xx is an error (as a JSON parse failure always was). A JSON
-    // payload the SDK's balance parser rejects (TypeError) is still shown raw.
-    if (call.error !== undefined && !(call.error instanceof TypeError)) {
-      throw call.error;
-    }
-
-    // Update job with response and balance
     if (jobId) {
-      updateJob(jobId, {
-        ...recorded,
-        rawResponse: data,
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        // Store balance as costCredits so it shows on the job
-        costCredits: call.value?.balance,
-      });
+      updateJob(jobId, { ...result.history, completedAt: new Date().toISOString() });
     }
 
-    return NextResponse.json(data, {
+    return NextResponse.json(result.body, {
+      status: result.status,
       headers: {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },

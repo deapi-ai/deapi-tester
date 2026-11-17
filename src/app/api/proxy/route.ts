@@ -13,7 +13,7 @@ import {
   supportsInlineBoost,
 } from '@/lib/prompt-enhancement';
 import { MODELS_LIST_ALL, DispatchInput, sdkBinding } from '@/lib/sdk-dispatch';
-import { asJson, sendViaSdk } from '@/lib/proxy-sdk';
+import { asJson, CallOutcome, outcomeFromRawBody, outcomeFromRawCall, sendViaSdk } from '@/lib/proxy-sdk';
 import { Job, JsonValue, SdkCallInfo, UploadedFile } from '@/lib/types';
 
 // Job-only fields: a /price endpoint does not take them.
@@ -434,10 +434,10 @@ export async function POST(request: Request) {
     const timeoutId = setTimeout(() => controller.abort(), shouldFetchAllPages ? 60000 : 30000);
     const firstExchangeIndex = recorder.exchanges.length;
 
-    let rawResponse;
-    let rawResponseHeaders: Record<string, string> = {};
-    let responseOk: boolean;
-    let responseStatus: number;
+    // What happened, SDK-first in the sdk transport (see lib/proxy-sdk): the
+    // typed return value / typed error decide; the recorded traffic only fills
+    // the inspector.
+    let outcome: CallOutcome;
     let sdkInfo: SdkCallInfo;
     // The request to report; default: the first one this call made.
     let sentRequest: RecordedRequest | undefined;
@@ -454,11 +454,12 @@ export async function POST(request: Request) {
 
     try {
       if ('call' in binding) {
-        const result = await sendViaSdk(session, binding, dispatchInput(controller.signal), targetPath, fillModelDefaults);
+        const kind = isPriceCalc || endpoint.priceOnly ? 'price' : 'submit';
+        const result = await sendViaSdk(session, binding, dispatchInput(controller.signal), targetPath, kind, fillModelDefaults);
         sdkInfo = result.sdk;
         sentRequest = result.request;
 
-        if (!result.response) {
+        if (!result.outcome) {
           // The SDK refused the call before sending anything (its own
           // validation): no HTTP request, no response.
           const message = `SDK rejected the request before sending: ${result.sdk.error?.message ?? 'unknown error'}`;
@@ -485,32 +486,22 @@ export async function POST(request: Request) {
           }, { status: 400 });
         }
 
-        const response = result.response;
-        responseOk = response.ok;
-        responseStatus = response.status;
-        rawResponseHeaders = response.headers;
-        if (binding === MODELS_LIST_ALL && response.ok) {
+        outcome = result.outcome;
+        if (binding === MODELS_LIST_ALL && outcome.ok) {
           // The SDK walked the pages; report its merged (parsed) list.
           const models = Array.isArray(result.value) ? result.value : [];
-          rawResponse = {
-            data: asJson(models),
-            _tester: {
-              merged_pages: true,
-              sdk_method: binding.method,
-              pages_fetched: result.targets.length,
-              items: models.length,
+          outcome = {
+            ...outcome,
+            rawResponse: {
+              data: asJson(models),
+              _tester: {
+                merged_pages: true,
+                sdk_method: binding.method,
+                pages_fetched: result.targets.length,
+                items: models.length,
+              },
             },
           };
-        } else {
-          try {
-            rawResponse = JSON.parse(response.text);
-          } catch {
-            rawResponse = {
-              error: `Non-JSON response from API (HTTP ${response.status})`,
-              status: response.status,
-              body: response.text.slice(0, 4000),
-            };
-          }
         }
       } else if (shouldFetchAllPages) {
         sdkInfo = { transport, method: 'client.http.get', rawReason: binding.raw };
@@ -518,56 +509,34 @@ export async function POST(request: Request) {
           query: pagedQuery,
           signal: controller.signal,
         });
-
-        responseOk = paged.ok;
-        if (paged.ok) {
-          responseStatus = 200;
-          rawResponse = {
-            data: paged.data,
-            meta: paged.meta,
-            // Marker so the inspector never reads this as a verbatim API
-            // response - it is N page responses merged by the tester. `meta` is
-            // carried over from the LAST page, hence current_page === last_page.
-            _tester: {
-              merged_pages: true,
-              pages_fetched: paged.pagesFetched,
-              items: paged.data.length,
-              truncated: paged.truncated,
-            },
-          };
-        } else {
-          responseStatus = paged.status;
-          rawResponse = paged.body;
-        }
+        outcome = paged.ok
+          ? {
+              ok: true,
+              status: 200,
+              rawResponseHeaders: {},
+              rawResponse: {
+                data: asJson(paged.data),
+                meta: asJson(paged.meta ?? null),
+                // Marker so the inspector never reads this as a verbatim API
+                // response - it is N page responses merged by the tester. `meta` is
+                // carried over from the LAST page, hence current_page === last_page.
+                _tester: {
+                  merged_pages: true,
+                  pages_fetched: paged.pagesFetched,
+                  items: paged.data.length,
+                  truncated: paged.truncated,
+                },
+              },
+            }
+          : outcomeFromRawBody(asJson(paged.body), paged.status, {});
       } else {
         sdkInfo = { transport, method: 'client.http.request', rawReason: binding.raw };
-        // The SDK maps HTTP errors to typed errors; the recorder keeps the raw
-        // response either way, and that is what the tester reports. Only a
+        // Raw by definition: the outcome is read from the response body. Only a
         // request that got no HTTP response at all throws (-> outer catch).
         const call = await recorder.run(() =>
           client.http.request(endpoint.method, targetPath, { ...sendOptions, signal: controller.signal })
         );
-        const response = call.exchange?.response;
-        if (!response) throw call.error ?? new Error('No response from API');
-
-        responseOk = response.ok;
-        responseStatus = response.status;
-
-        // deAPI (or a gateway/proxy in front of it) can return a non-JSON body on
-        // errors - an HTML 500/502 page, a plain string. Parse defensively so we
-        // surface the real HTTP status + a body snippet instead.
-        try {
-          rawResponse = JSON.parse(response.text);
-        } catch {
-          rawResponse = {
-            error: `Non-JSON response from API (HTTP ${response.status})`,
-            status: response.status,
-            body: response.text.slice(0, 4000),
-          };
-        }
-
-        // Response headers so the UI can optionally display them
-        rawResponseHeaders = response.headers;
+        outcome = outcomeFromRawCall(call);
       }
     } finally {
       clearTimeout(timeoutId);
@@ -581,38 +550,40 @@ export async function POST(request: Request) {
     job.sdk = sdkInfo;
     updateJob(jobId, { sdk: sdkInfo });
 
+    const rawResponse = outcome.rawResponse;
+    const rawResponseHeaders = outcome.rawResponseHeaders;
+
     // Update job with response
-    if (!responseOk) {
+    if (!outcome.ok) {
+      const error = outcome.error ?? `HTTP ${outcome.status}`;
       updateJob(jobId, {
         rawResponse,
         rawResponseHeaders,
         status: 'failed',
-        error: rawResponse.error || rawResponse.message || `HTTP ${responseStatus}`,
+        error,
         completedAt: new Date().toISOString(),
       });
 
       return NextResponse.json({
         success: false,
         jobId,
-        error: rawResponse.error || rawResponse.message || `HTTP ${responseStatus}`,
+        error,
         rawRequest: job.rawRequest,
         rawResponse,
         sdk: sdkInfo,
-      }, { status: responseStatus });
+      }, { status: outcome.status });
     }
 
-    // For async endpoints, extract request_id. A price check never gets one (the
-    // /price endpoints answer synchronously), so it always falls through to the
-    // sync completion path below.
-    if (!isPriceCalc && endpoint.isAsync && rawResponse.data?.request_id) {
+    // For async endpoints: the accepted job's request_id. A price check never
+    // gets one (the /price endpoints answer synchronously), so it always falls
+    // through to the sync completion path below.
+    if (!isPriceCalc && endpoint.isAsync && outcome.requestId) {
       // A request_id means the job was accepted and QUEUED — not yet being
       // computed. Mark it 'pending' (waiting in queue), not 'processing'; the
-      // WebSocket / reconciliation poll flips it to 'processing' once a worker
-      // actually starts, then to completed/failed. This avoids the misleading
-      // "processing" flash (and the processing -> pending regression) right after
-      // submit.
+      // realtime updates / reconciliation poll flip it to 'processing' once a
+      // worker actually starts, then to completed/failed.
       updateJob(jobId, {
-        requestId: rawResponse.data.request_id,
+        requestId: outcome.requestId,
         rawResponse,
         rawResponseHeaders,
         status: 'pending',
@@ -621,7 +592,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         jobId,
-        requestId: rawResponse.data.request_id,
+        requestId: outcome.requestId,
         isAsync: true,
         rawRequest: job.rawRequest,
         rawResponse,
@@ -633,8 +604,8 @@ export async function POST(request: Request) {
     // the inference alone, so quote the boost as well and expose base/boost/total
     // under `_tester`. The API payload itself stays verbatim.
     let priceCheckBoost: number | undefined;
-    if (isPriceCalc && boostRequested && responseOk) {
-      const basePrice = rawResponse?.data?.price ?? rawResponse?.price;
+    if (isPriceCalc && boostRequested) {
+      const basePrice = outcome.quote?.amount;
       const boostType = enhancementTypeForPath(endpoint.path);
       const modelSlug = typeof params.model === 'string' ? params.model : undefined;
       const promptText = typeof params.prompt === 'string' ? params.prompt : undefined;
@@ -649,46 +620,36 @@ export async function POST(request: Request) {
         });
         if (boostPrice !== undefined) {
           priceCheckBoost = boostPrice;
-          rawResponse._tester = {
-            ...(rawResponse._tester || {}),
-            base_price: basePrice,
-            boost_price: boostPrice,
-            total_price: (typeof basePrice === 'number' ? basePrice : 0) + boostPrice,
-          };
+          if (rawResponse && typeof rawResponse === 'object' && !Array.isArray(rawResponse)) {
+            const previous = rawResponse._tester;
+            rawResponse._tester = {
+              ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}),
+              base_price: basePrice ?? null,
+              boost_price: boostPrice,
+              total_price: (basePrice ?? 0) + boostPrice,
+            };
+          }
         }
       }
     }
 
-    // For sync endpoints, mark as completed
-    // Only update costCredits if API returns it, otherwise keep the estimated price
-    const syncUpdateData: Record<string, unknown> = {
+    // For sync endpoints, mark as completed. costCredits only when the call
+    // reports one (cost_credits, a quote or a balance); otherwise the estimate stays.
+    const syncUpdateData: Partial<Job> = {
       rawResponse,
       rawResponseHeaders,
       status: 'completed',
       completedAt: new Date().toISOString(),
-      resultUrl: rawResponse.data?.result_url,
+      resultUrl: outcome.resultUrl,
     };
-    // Check for cost_credits (regular response), price (price-calculation), or balance (balance check)
-    if (rawResponse.data?.cost_credits !== undefined) {
-      syncUpdateData.costCredits = rawResponse.data.cost_credits;
-    } else if (rawResponse.data?.price !== undefined) {
-      syncUpdateData.costCredits = rawResponse.data.price;
-    } else if (rawResponse.data?.balance !== undefined) {
-      syncUpdateData.costCredits = rawResponse.data.balance;
-    }
+    if (outcome.costCredits !== undefined) syncUpdateData.costCredits = outcome.costCredits;
     // A price check's answer IS its price — there is no estimate/final pair to
     // reconcile, so record the quote as the job's price (and the separately
     // billed boost fee alongside it, when the check asked for one).
-    if (isQuote) {
-      const quoted = rawResponse.data?.price ?? rawResponse.price;
-      if (typeof quoted === 'number') {
-        syncUpdateData.finalPrice = {
-          amount: quoted,
-          isEstimated: (rawResponse.data?.is_estimated ?? rawResponse.is_estimated) === true,
-        };
-        if (priceCheckBoost !== undefined) {
-          syncUpdateData.estimateBreakdown = { base: quoted, boost: priceCheckBoost };
-        }
+    if (isQuote && outcome.quote) {
+      syncUpdateData.finalPrice = { amount: outcome.quote.amount, isEstimated: outcome.quote.isEstimated };
+      if (priceCheckBoost !== undefined) {
+        syncUpdateData.estimateBreakdown = { base: outcome.quote.amount, boost: priceCheckBoost };
       }
     }
     updateJob(jobId, syncUpdateData);

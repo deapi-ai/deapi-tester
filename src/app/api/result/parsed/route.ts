@@ -119,7 +119,7 @@ export async function GET(request: Request) {
       const description = await recorder.scope(() => client.video.getDescription(result));
       const text = inline
         ? typeof result.result === 'string' ? result.result : JSON.stringify(result.result)
-        : downloaded()?.text ?? '';
+        : downloaded()?.text ?? JSON.stringify(description);
       return NextResponse.json({ sdkMethod, inline, ...cap(text), parsed: toDescription(description) });
     } catch (err) {
       // The document arrived but is not a valid description: hand back the
