@@ -3,11 +3,12 @@
 import { Wifi, WifiOff } from 'lucide-react';
 import { useJobSocket } from './JobSocketContext';
 
-// Realtime connection status, shown at the top of the page next to the balance.
-// Green = WebSocket live (primary); yellow = connecting; red = configured but
-// down (polling fallback active); muted = not configured for this profile.
+// Realtime connection status (the deAPI SDK `Realtime` session on the server),
+// shown at the top of the page next to the balance.
+// Green = live (primary status source); yellow = connecting / reconnecting;
+// red = configured but down (polling fallback active); muted = not configured.
 export function WsIndicator() {
-  const { isConnected, isEnabled, connectionState } = useJobSocket();
+  const { isConnected, isEnabled, connectionState, realtime } = useJobSocket();
 
   const ind = (() => {
     if (!isEnabled) return { label: 'WS off', color: 'text-[var(--muted)]', live: false };
@@ -15,18 +16,38 @@ export function WsIndicator() {
     if (connectionState === 'connecting' || connectionState === 'initialized') {
       return { label: 'WS connecting', color: 'text-yellow-500', live: false };
     }
+    if (connectionState === 'reconnecting') {
+      return { label: 'WS reconnecting', color: 'text-yellow-500', live: false };
+    }
     return { label: 'WS down', color: 'text-red-400', live: false };
   })();
 
-  return (
-    <span
-      className={`flex items-center gap-1 text-sm ${ind.color}`}
-      title={
-        isEnabled
-          ? 'WebSocket is the primary status source; polling runs as a fallback.'
-          : 'WebSocket not configured for this profile — using polling only. Add a Client ID in Settings to enable it.'
+  const title = (() => {
+    if (!isEnabled) {
+      const reason = realtime?.message ? `${realtime.message}. ` : '';
+      return `${reason}Using polling only. Add a Client ID in Settings to enable realtime updates.`;
+    }
+    if (connectionState === 'unavailable') {
+      return 'Lost the /api/events stream to the tester server; polling is active until it comes back.';
+    }
+    const lines = ['Realtime via the deAPI SDK (server-side WebSocket); polling runs as a fallback.'];
+    if (realtime?.message && !isConnected) {
+      const codes = [
+        realtime.errorName,
+        realtime.closeCode !== undefined ? `close code ${realtime.closeCode}` : '',
+        realtime.statusCode !== undefined ? `HTTP ${realtime.statusCode}` : '',
+      ].filter(Boolean);
+      lines.push(`${realtime.message}${codes.length ? ` (${codes.join(', ')})` : ''}`);
+      if (connectionState === 'error' && realtime.retryInMs) {
+        lines.push(`Retrying in ${Math.round(realtime.retryInMs / 1000)} s.`);
       }
-    >
+    }
+    if (realtime?.warning) lines.push(realtime.warning);
+    return lines.join('\n');
+  })();
+
+  return (
+    <span className={`flex items-center gap-1 text-sm ${ind.color}`} title={title}>
       {ind.live ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
       {ind.label}
     </span>

@@ -1,36 +1,39 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState, useCallback, ReactNode } from 'react';
+import type { RealtimeState } from '@/lib/realtime-hub';
 
-// Realtime job-status event as delivered over the WebSocket
-// (event "request.status.updated"). Payload is TOP-LEVEL (not wrapped in data).
+// Realtime job-status event (WebSocket event "request.status.updated", parsed by
+// the deAPI SDK on the server and relayed over /api/events).
 export interface JobStatusEvent {
   request_id: string;
   status: string;                    // processing | in_progress | done  (error is webhook-only)
   preview?: string | null;           // base64 image (generation jobs only)
   result_url?: string | null;        // signed URL when complete
-  progress?: string | number | null; // percentage, e.g. "45.50"
+  progress?: string | number | null; // percentage (the SDK parses it to a number)
 }
 
-// Pusher connection lifecycle states, plus our own "disabled" when the active
-// profile has no usable WebSocket configuration.
+// Connection state as seen by the browser: the server's SDK realtime state, plus
+// "initialized" (nothing heard yet) and "unavailable" (the /api/events stream
+// itself is down).
 export type WsConnectionState =
-  | 'disabled'
   | 'initialized'
+  | 'disabled'
   | 'connecting'
   | 'connected'
-  | 'unavailable'
-  | 'failed'
-  | 'disconnected';
+  | 'reconnecting'
+  | 'error'
+  | 'unavailable';
 
 type JobStatusListener = (event: JobStatusEvent) => void;
 
 interface JobSocketValue {
   connectionState: WsConnectionState;
   isConnected: boolean;
-  isEnabled: boolean;          // active profile has WS configured & enabled
+  isEnabled: boolean;              // active profile has WS configured & enabled
+  realtime: RealtimeState | null;  // last state snapshot from the server (error details)
   addListener: (fn: JobStatusListener) => () => void;
-  reconnect: () => void;       // rebuild the connection (e.g. after a profile switch)
+  reconnect: () => void;           // reopen the stream (e.g. after a profile switch)
 }
 
 const JobSocketContext = createContext<JobSocketValue | null>(null);
@@ -43,19 +46,21 @@ export function useJobSocket() {
   return ctx;
 }
 
-interface ProfileWsConfig {
-  wsEnabled?: boolean;
-  wsKey?: string;
-  wsHost?: string;
-  wsPort?: number;
-  wsForceTLS?: boolean;
-  wsCluster?: string;
-  wsClientId?: string;
+function parseJson<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
 }
 
+// Job status over Server-Sent Events from /api/events. The WebSocket itself runs
+// on the server (deAPI SDK `Realtime`, see lib/realtime-hub.ts) because the
+// channel authorization needs the API token. When the stream or the realtime
+// session is down, `isConnected` is false and JobsPanel's polling takes over.
 export function JobSocketProvider({ children }: { children: ReactNode }) {
   const [connectionState, setConnectionState] = useState<WsConnectionState>('initialized');
-  const [isEnabled, setIsEnabled] = useState(false);
+  const [realtime, setRealtime] = useState<RealtimeState | null>(null);
   const [version, setVersion] = useState(0);
   const listenersRef = useRef<Set<JobStatusListener>>(new Set());
 
@@ -71,62 +76,29 @@ export function JobSocketProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    // pusher-js type is loaded dynamically; keep a loose handle for cleanup.
-    let pusher: { disconnect: () => void } | null = null;
+    const source = new EventSource('/api/events');
 
-    (async () => {
-      let profile: ProfileWsConfig | undefined;
-      try {
-        const res = await fetch('/api/config');
-        const data = await res.json();
-        profile = (data.profiles || []).find(
-          (p: { id: string }) => p.id === data.activeProfileId
-        );
-      } catch {
-        if (!cancelled) setConnectionState('unavailable');
-        return;
-      }
+    source.addEventListener('state', (e: MessageEvent<string>) => {
+      const state = parseJson<RealtimeState>(e.data);
+      if (!state) return;
+      setRealtime(state);
+      setConnectionState(state.state);
+    });
 
-      const usable =
-        !!profile?.wsEnabled && !!profile?.wsKey && !!profile?.wsHost && !!profile?.wsClientId;
+    source.addEventListener('job', (e: MessageEvent<string>) => {
+      const event = parseJson<JobStatusEvent>(e.data);
+      if (!event || typeof event.request_id !== 'string') return;
+      listenersRef.current.forEach((fn) => fn(event));
+    });
 
-      if (!usable || cancelled) {
-        setIsEnabled(false);
-        setConnectionState('disabled');
-        return;
-      }
-      setIsEnabled(true);
-      setConnectionState('connecting');
-
-      const { default: Pusher } = await import('pusher-js');
-      if (cancelled) return;
-
-      const client = new Pusher(profile!.wsKey!, {
-        wsHost: profile!.wsHost,
-        wsPort: profile!.wsPort || 443,
-        wssPort: profile!.wsPort || 443,
-        forceTLS: profile!.wsForceTLS ?? true,
-        enabledTransports: ['ws', 'wss'],
-        cluster: profile!.wsCluster || 'mt1',
-        disableStats: true,
-        channelAuthorization: { endpoint: '/api/ws-auth', transport: 'ajax' },
-      });
-      pusher = client;
-
-      client.connection.bind('state_change', (states: { current: WsConnectionState }) => {
-        if (!cancelled) setConnectionState(states.current);
-      });
-
-      const channel = client.subscribe(`private-client.${profile!.wsClientId}`);
-      channel.bind('request.status.updated', (payload: JobStatusEvent) => {
-        listenersRef.current.forEach((fn) => fn(payload));
-      });
-    })();
+    // EventSource reconnects by itself; until the server answers again there is
+    // no realtime source, so the polling fallback takes over.
+    source.onerror = () => {
+      setConnectionState('unavailable');
+    };
 
     return () => {
-      cancelled = true;
-      if (pusher) pusher.disconnect();
+      source.close();
     };
   }, [version]);
 
@@ -135,7 +107,8 @@ export function JobSocketProvider({ children }: { children: ReactNode }) {
       value={{
         connectionState,
         isConnected: connectionState === 'connected',
-        isEnabled,
+        isEnabled: connectionState !== 'disabled',
+        realtime,
         addListener,
         reconnect,
       }}
