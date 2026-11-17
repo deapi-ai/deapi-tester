@@ -42,7 +42,6 @@ export function WsIndicator() {
         lines.push(`Retrying in ${Math.round(realtime.retryInMs / 1000)} s.`);
       }
     }
-    if (realtime?.warning) lines.push(realtime.warning);
     return lines.join('\n');
   })();
 

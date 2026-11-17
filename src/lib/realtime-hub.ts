@@ -3,8 +3,9 @@
 // streams, one per open browser tab).
 //
 // - The session is built from `createDeapiClient(profile)` +
-//   `client.realtime(clientId, { wsUrl, appKey })`, so the tester exercises the
-//   SDK's own WebSocket code (handshake, channel auth, keepalive, reconnects).
+//   `client.realtime(clientId, { wsUrl, appKey, authUrl, onStateChange })`, so the
+//   tester exercises the SDK's own WebSocket code (handshake, channel auth,
+//   keepalive, reconnects) and relays the SDK's own connection states.
 // - It lives on `globalThis` so Next dev HMR re-evaluating this module does not
 //   open a second socket.
 // - It is closed when the last subscriber leaves (after a grace period, so a page
@@ -12,10 +13,16 @@
 // - Reconnecting a live session is the SDK's job. The hub only retries the
 //   INITIAL connect (or a session the SDK gave up on) while someone listens.
 //
-// Server-only: the API token and the Client ID never leave this module; state
-// messages are scrubbed of both before they reach subscribers.
+// Server-only: the API token and the Client ID never leave this module. The SDK
+// redacts both from its errors; the hub scrubs every message once more anyway.
 import { createHash } from 'crypto';
-import { DeapiError, RealtimeError, type JobStatusEvent, type Realtime } from 'deapi-sdk';
+import {
+  DeapiError,
+  RealtimeError,
+  type JobStatusEvent,
+  type Realtime,
+  type RealtimeStateChange,
+} from 'deapi-sdk';
 import { getActiveProfile, resolveWsAuthUrl } from './config';
 import { createDeapiClient } from './deapi-sdk';
 import { ConfigProfile } from './types';
@@ -24,20 +31,19 @@ export type { JobStatusEvent };
 
 export type RealtimeConnectionState =
   | 'disabled' // the active profile has no usable WebSocket configuration
-  | 'connecting' // first connect in progress
-  | 'connected' // channel subscription live
-  | 'reconnecting' // was live, the SDK is reconnecting
-  | 'error'; // connect failed or the SDK gave up; the hub retries later
+  | 'connecting' // first connect in progress (SDK state "connecting")
+  | 'connected' // channel subscription live (SDK "connected")
+  | 'reconnecting' // was live, the SDK is reconnecting (SDK "reconnecting")
+  | 'error'; // connect failed or the SDK gave up (SDK "failed"); the hub retries later
 
 // Snapshot sent to the browser. Never contains the token or the Client ID.
 export interface RealtimeState {
   state: RealtimeConnectionState;
   profileId?: string;
-  message?: string; // why disabled / the error (RealtimeError message etc.)
+  message?: string; // why disabled / the last connection error
   errorName?: string; // e.g. RealtimeError, AuthenticationError
   closeCode?: number; // RealtimeError.closeCode (Pusher close code)
   statusCode?: number; // HTTP status of a refused channel authorization
-  warning?: string; // non-fatal configuration notice
   retryInMs?: number; // set with state "error": the hub retries after this delay
   since: number; // ms epoch of the last state change
 }
@@ -51,10 +57,11 @@ export interface RealtimeSubscriber {
 const IDLE_GRACE_MS = 10_000;
 // Retry delay after a failed connect / a session the SDK stopped.
 const RETRY_DELAY_MS = 30_000;
-// How often the hub samples `rt.connected` (the SDK has no state callback) and
-// re-reads the active profile (a profile switch replaces the session).
-const TICK_MS = 1_000;
-const PROFILE_CHECK_EVERY_TICKS = 5;
+// How often the active profile is re-read while someone listens (a profile
+// switch made elsewhere replaces the session).
+const PROFILE_CHECK_MS = 5_000;
+
+const API_PREFIX_RE = /\/api\/v2\/*$/i;
 
 interface SessionSpec {
   key: string; // hash of everything that identifies the connection
@@ -64,15 +71,16 @@ interface SessionSpec {
   clientId: string;
   wsUrl: string;
   appKey: string;
-  warning?: string;
+  authUrl?: string; // undefined = the SDK's default (<API origin>/broadcasting/auth)
 }
 
 interface Session {
   spec: SessionSpec;
   rt?: Realtime;
   abort: AbortController;
-  connectedOnce: boolean;
 }
+
+type ErrorFields = Pick<RealtimeState, 'message' | 'errorName' | 'closeCode' | 'statusCode'>;
 
 // ws(s)://host[:port] from the profile's WebSocket fields. A wsHost that is
 // already a ws:// or wss:// URL is used as-is.
@@ -85,18 +93,17 @@ function wsUrlOf(profile: ConfigProfile): string {
   return `${tls ? 'wss' : 'ws'}://${host}${port && port !== defaultPort ? `:${port}` : ''}`;
 }
 
-// The SDK always authorizes the channel at <API origin>/broadcasting/auth (it
-// has no auth-URL option). Flag a profile that asks for something else.
-function authUrlWarning(profile: ConfigProfile): string | undefined {
-  const wanted = resolveWsAuthUrl(profile);
-  let sdkUrl = '';
-  try {
-    sdkUrl = `${new URL(profile.apiUrl).origin}/broadcasting/auth`;
-  } catch {
-    return undefined;
-  }
-  if (!wanted || wanted === sdkUrl) return undefined;
-  return `Custom broadcasting auth URL is ignored: the SDK authorizes at ${sdkUrl}`;
+// Channel authorization URL to hand the SDK:
+// - the profile's explicit wsAuthUrl when set;
+// - nothing for a standard ".../api/v2" profile, so the SDK derives
+//   <API origin>/broadcasting/auth itself (the path the tester tests);
+// - <apiUrl origin>/broadcasting/auth for a profile URL WITHOUT the prefix:
+//   deapi-sdk.ts then passes the full URL as the SDK baseUrl, and the SDK
+//   default would wrongly become "<apiUrl>/broadcasting/auth".
+function authUrlOf(profile: ConfigProfile): string | undefined {
+  if (profile.wsAuthUrl?.trim()) return resolveWsAuthUrl(profile);
+  if (API_PREFIX_RE.test(profile.apiUrl.trim())) return undefined;
+  return resolveWsAuthUrl(profile) || undefined;
 }
 
 type SpecResult = { spec: SessionSpec } | { disabled: string; profileId?: string };
@@ -113,20 +120,12 @@ function specFor(profile: ConfigProfile | undefined): SpecResult {
     return { disabled: 'WebSocket key/host not configured for this profile', profileId };
   }
   const wsUrl = wsUrlOf(profile);
+  const authUrl = authUrlOf(profile);
   const key = createHash('sha256')
-    .update(JSON.stringify([profileId, profile.apiUrl, profile.apiToken, clientId, wsUrl, appKey]))
+    .update(JSON.stringify([profileId, profile.apiUrl, profile.apiToken, clientId, wsUrl, appKey, authUrl ?? '']))
     .digest('hex');
   return {
-    spec: {
-      key,
-      profileId,
-      apiUrl: profile.apiUrl,
-      apiToken: profile.apiToken,
-      clientId,
-      wsUrl,
-      appKey,
-      warning: authUrlWarning(profile),
-    },
+    spec: { key, profileId, apiUrl: profile.apiUrl, apiToken: profile.apiToken, clientId, wsUrl, appKey, authUrl },
   };
 }
 
@@ -134,8 +133,7 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Error text for the browser: no token, no Client ID (the SDK's subscription
-// errors name the channel, private-client.<id>).
+// Error text for the browser: no token, no Client ID.
 function scrub(text: string, spec: SessionSpec): string {
   let out = text;
   for (const secret of [spec.apiToken, spec.clientId]) {
@@ -144,8 +142,8 @@ function scrub(text: string, spec: SessionSpec): string {
   return out;
 }
 
-function errorFields(error: unknown, spec: SessionSpec): Pick<RealtimeState, 'message' | 'errorName' | 'closeCode' | 'statusCode'> {
-  const out: Pick<RealtimeState, 'message' | 'errorName' | 'closeCode' | 'statusCode'> = {
+function errorFields(error: unknown, spec: SessionSpec): ErrorFields {
+  const out: ErrorFields = {
     message: scrub(error instanceof Error ? error.message : String(error), spec),
     errorName: error instanceof Error ? error.name : undefined,
   };
@@ -160,8 +158,7 @@ class RealtimeHub {
   private current: RealtimeState = { state: 'disabled', message: 'Not started', since: Date.now() };
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private ticker: ReturnType<typeof setInterval> | undefined;
-  private ticks = 0;
+  private profileTimer: ReturnType<typeof setInterval> | undefined;
 
   get state(): RealtimeState {
     return this.current;
@@ -175,7 +172,7 @@ class RealtimeHub {
       clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
     }
-    this.ensureTicker();
+    this.ensureProfileTimer();
     // A new subscriber is the moment a profile switch is noticed fastest.
     const before = this.current;
     this.syncProfile(true);
@@ -194,8 +191,7 @@ class RealtimeHub {
       prev.message !== next.message ||
       prev.profileId !== next.profileId ||
       prev.closeCode !== next.closeCode ||
-      prev.statusCode !== next.statusCode ||
-      prev.warning !== next.warning;
+      prev.statusCode !== next.statusCode;
     if (!changed) return;
     this.current = { ...next, since: Date.now() };
     if (prev.state !== next.state) {
@@ -220,31 +216,11 @@ class RealtimeHub {
     }
   }
 
-  private ensureTicker(): void {
-    if (this.ticker) return;
-    this.ticker = setInterval(() => this.tick(), TICK_MS);
+  private ensureProfileTimer(): void {
+    if (this.profileTimer) return;
+    this.profileTimer = setInterval(() => this.syncProfile(false), PROFILE_CHECK_MS);
     // Never keep the process alive just for this.
-    (this.ticker as { unref?: () => void }).unref?.();
-  }
-
-  private tick(): void {
-    this.ticks += 1;
-    if (this.ticks % PROFILE_CHECK_EVERY_TICKS === 0) this.syncProfile(false);
-    const session = this.session;
-    const rt = session?.rt;
-    if (!session || !rt) return;
-    // The SDK exposes only `connected`; derive connected <-> reconnecting from it.
-    if (rt.connected && this.current.state !== 'connected') {
-      session.connectedOnce = true;
-      this.setState({ state: 'connected', profileId: session.spec.profileId, warning: session.spec.warning });
-    } else if (!rt.connected && this.current.state === 'connected') {
-      this.setState({
-        state: 'reconnecting',
-        profileId: session.spec.profileId,
-        message: 'Connection lost; the SDK is reconnecting',
-        warning: session.spec.warning,
-      });
-    }
+    (this.profileTimer as { unref?: () => void }).unref?.();
   }
 
   // Compare the active profile with the running session; replace / stop it.
@@ -269,10 +245,36 @@ class RealtimeHub {
 
   private startSession(spec: SessionSpec): void {
     this.stopSession();
-    const session: Session = { spec, abort: new AbortController(), connectedOnce: false };
+    const session: Session = { spec, abort: new AbortController() };
     this.session = session;
-    this.setState({ state: 'connecting', profileId: spec.profileId, warning: spec.warning });
+    this.setState({ state: 'connecting', profileId: spec.profileId });
     void this.run(session);
+  }
+
+  // Relay the SDK's connection state. "failed" / "closed" are handled where
+  // connect() / events() end (that is where the hub decides to retry).
+  private onSdkState(session: Session, change: RealtimeStateChange): void {
+    if (this.session !== session || session.abort.signal.aborted) return;
+    const { spec } = session;
+    const details = change.error ? errorFields(change.error, spec) : {};
+    switch (change.state) {
+      case 'connecting':
+        this.setState({ state: 'connecting', profileId: spec.profileId, ...details });
+        break;
+      case 'connected':
+        this.setState({ state: 'connected', profileId: spec.profileId });
+        break;
+      case 'reconnecting':
+        this.setState({
+          state: 'reconnecting',
+          profileId: spec.profileId,
+          message: 'Connection lost; the SDK is reconnecting',
+          ...details,
+        });
+        break;
+      default:
+        break;
+    }
   }
 
   private async run(session: Session): Promise<void> {
@@ -280,29 +282,32 @@ class RealtimeHub {
     const live = () => this.session === session && !session.abort.signal.aborted;
     try {
       const { client } = createDeapiClient({ apiUrl: spec.apiUrl, apiToken: spec.apiToken });
-      const rt = client.realtime(spec.clientId, { wsUrl: spec.wsUrl, appKey: spec.appKey });
+      const rt = client.realtime(spec.clientId, {
+        wsUrl: spec.wsUrl,
+        appKey: spec.appKey,
+        authUrl: spec.authUrl,
+        onStateChange: (change) => this.onSdkState(session, change),
+      });
       session.rt = rt;
       await rt.connect();
       if (!live()) {
         await rt.close();
         return;
       }
-      session.connectedOnce = true;
-      this.setState({ state: 'connected', profileId: spec.profileId, warning: spec.warning });
+      // connect() resolves once subscribed; onStateChange has normally reported
+      // it already, this just makes sure.
+      if (rt.state === 'connected') this.setState({ state: 'connected', profileId: spec.profileId });
       for await (const event of rt.events({ signal: session.abort.signal })) {
         this.dispatch(event);
       }
       // events() ended without an error: the session was closed (by us).
     } catch (error) {
       if (!live()) return;
-      console.warn('[deapi-tester] realtime session failed:', scrub(error instanceof Error ? error.message : String(error), spec));
-      this.setState({
-        state: 'error',
-        profileId: spec.profileId,
-        warning: spec.warning,
-        retryInMs: RETRY_DELAY_MS,
-        ...errorFields(error, spec),
-      });
+      // The thrown error is the SDK's fatal error (== rt.lastError, e.g. a
+      // RealtimeError with closeCode) or connect()'s timeout, which names it.
+      const fields = errorFields(error, spec);
+      console.warn(`[deapi-tester] realtime session failed: ${fields.message}`);
+      this.setState({ state: 'error', profileId: spec.profileId, retryInMs: RETRY_DELAY_MS, ...fields });
       this.closeSession(session);
       if (this.session === session) this.session = undefined;
       this.scheduleRetry();
@@ -345,9 +350,9 @@ class RealtimeHub {
       this.idleTimer = undefined;
       if (this.subscribers.size > 0) return;
       this.stopSession();
-      if (this.ticker) {
-        clearInterval(this.ticker);
-        this.ticker = undefined;
+      if (this.profileTimer) {
+        clearInterval(this.profileTimer);
+        this.profileTimer = undefined;
       }
       this.setState({ state: 'disabled', message: 'Idle (no listeners)' });
     }, IDLE_GRACE_MS);
