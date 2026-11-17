@@ -3,16 +3,17 @@
 import { Wifi, WifiOff } from 'lucide-react';
 import { useJobSocket } from './JobSocketContext';
 
-// Realtime connection status (the deAPI SDK `Realtime` session on the server),
-// shown at the top of the page next to the balance.
+// Realtime connection status (the deAPI SDK `Realtime` session, running on the
+// tester server or in the page), shown at the top of the page next to the balance.
 // Green = live (primary status source); yellow = connecting / reconnecting;
 // red = configured but down (polling fallback active); muted = not configured.
 export function WsIndicator() {
-  const { isConnected, isEnabled, connectionState, realtime } = useJobSocket();
+  const { isConnected, isEnabled, connectionState, realtime, runtime } = useJobSocket();
+  const where = runtime === 'browser' ? 'browser SDK' : 'server SDK';
 
   const ind = (() => {
     if (!isEnabled) return { label: 'WS off', color: 'text-[var(--muted)]', live: false };
-    if (isConnected) return { label: 'WS live', color: 'text-green-400', live: true };
+    if (isConnected) return { label: `WS live (${where})`, color: 'text-green-400', live: true };
     if (connectionState === 'connecting' || connectionState === 'initialized') {
       return { label: 'WS connecting', color: 'text-yellow-500', live: false };
     }
@@ -30,7 +31,12 @@ export function WsIndicator() {
     if (connectionState === 'unavailable') {
       return 'Lost the /api/events stream to the tester server; polling is active until it comes back.';
     }
-    const lines = ['Realtime via the deAPI SDK (server-side WebSocket); polling runs as a fallback.'];
+    const lines = [
+      runtime === 'browser'
+        ? 'Realtime via the deAPI SDK running in this page (browser WebSocket); polling runs as a fallback.'
+        : 'Realtime via the deAPI SDK on the tester server (relayed over /api/events); polling runs as a fallback.',
+      `State: ${connectionState}`,
+    ];
     if (realtime?.message && !isConnected) {
       const codes = [
         realtime.errorName,
