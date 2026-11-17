@@ -119,13 +119,16 @@ export async function GET(request: Request) {
       const description = await recorder.scope(() => client.video.getDescription(result));
       const text = inline
         ? typeof result.result === 'string' ? result.result : JSON.stringify(result.result)
-        : downloaded()?.text ?? JSON.stringify(description);
+        : (() => {
+            const res = downloaded();
+            return res && !res.binary ? res.text : JSON.stringify(description);
+          })();
       return NextResponse.json({ sdkMethod, inline, ...cap(text), parsed: toDescription(description) });
     } catch (err) {
       // The document arrived but is not a valid description: hand back the
       // raw text with the SDK's error.
       const res = downloaded();
-      const text = inline ? String(result.result) : res?.ok ? res.text : undefined;
+      const text = inline ? String(result.result) : res?.ok && !res.binary ? res.text : undefined;
       if (text === undefined) throw err;
       return NextResponse.json({ sdkMethod, inline, ...cap(text), parsed: null, sdkError: errorMessage(err) });
     }

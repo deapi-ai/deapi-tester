@@ -76,7 +76,7 @@ export function AssetPicker({ open, kind, fieldLabel, mode, onClose, onPick }: A
       for (const name of names) {
         const entry = files.find((f) => f.name === name);
         if (!entry) continue;
-        const res = await fetch(entry.url);
+        const res = await fetch(entry.url); // no-bypass: allow /api/files/... (local output folder)
         if (!res.ok) throw new Error(`Failed to load ${name}`);
         const blob = await res.blob();
         picked.push(new File([blob], entry.name, { type: blob.type }));
@@ -244,7 +244,7 @@ function AssetThumb({ file }: { file: AssetFile }) {
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img
-        src={file.url}
+        src={file.url} // no-bypass: allow /api/files/... (local output folder)
         alt={file.name}
         loading="lazy"
         className="w-full aspect-square object-cover bg-[var(--surface-inset)]"
@@ -256,7 +256,7 @@ function AssetThumb({ file }: { file: AssetFile }) {
     return (
       <video
         // The fragment nudges the browser past frame 0 so a poster frame decodes.
-        src={`${file.url}#t=0.1`}
+        src={`${file.url}#t=0.1`} // no-bypass: allow /api/files/... (local output folder)
         preload="metadata"
         muted
         playsInline

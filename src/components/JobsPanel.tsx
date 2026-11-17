@@ -8,6 +8,7 @@ import { useBalance } from './BalanceContext';
 import { useJobSocket } from './JobSocketContext';
 import { JobRow } from './jobs/JobRow';
 import { JobLogsView } from './jobs/JobLogsView';
+import { resultMediaUrl } from '@/lib/result-url';
 
 export interface JobsPanelRef {
   refresh: () => void;
@@ -81,8 +82,9 @@ export const JobsPanel = forwardRef<JobsPanelRef, JobsPanelProps>(function JobsP
     return () => clearInterval(interval);
   }, []);
 
+  // Opened through /api/result (the SDK), never straight from storage.
   const handleOpenResult = (url: string) => {
-    window.open(url, '_blank');
+    window.open(resultMediaUrl(url), '_blank');
   };
 
   const handleDownload = async (job: Job, resultUrl: string) => {

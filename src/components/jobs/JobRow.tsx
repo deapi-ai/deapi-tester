@@ -17,6 +17,7 @@ import { JobTranscription } from '@/components/jobs/JobTranscription';
 import { JobVideoDescription } from '@/components/jobs/JobVideoDescription';
 import { JobPromptBoost } from '@/components/jobs/JobPromptBoost';
 import { JobSdkInfo } from '@/components/jobs/JobSdkInfo';
+import { resultMediaUrl } from '@/lib/result-url';
 
 interface PollUpdate {
   timestamp: number;
@@ -360,15 +361,15 @@ export function JobRow({
             >
               {resultType === 'image' ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={resultUrl} alt="" className="w-full h-full object-cover" />
+                <img src={resultMediaUrl(resultUrl)} alt="" className="w-full h-full object-cover" />
               ) : (
-                <video src={resultUrl} className="w-full h-full object-cover" muted />
+                <video src={resultMediaUrl(resultUrl)} className="w-full h-full object-cover" muted />
               )}
             </div>
           )}
 
           {resultUrl && resultType === 'audio' && (
-            <audio src={resultUrl} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
+            <audio src={resultMediaUrl(resultUrl)} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
           )}
 
           {activeJob?.isPolling && !resultUrl && (resultType === 'image' || resultType === 'video' || resultType === 'audio') &&
