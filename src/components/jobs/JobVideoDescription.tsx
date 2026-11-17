@@ -69,6 +69,14 @@ function EventRow({ event }: { event: VideoDescriptionEvent }) {
           ×{event.merged}
         </span>
       )}
+      {event.merged === true && (
+        <span
+          className="text-[9px] font-mono text-green-400 flex-shrink-0"
+          title="Seen by more than one overlapping window and merged — a confidence signal"
+        >
+          merged
+        </span>
+      )}
       {typeof event.edge_distance === 'number' && (
         <span
           className="text-[9px] font-mono text-[var(--text-faint)] flex-shrink-0"

@@ -403,9 +403,9 @@ export interface VideoDescriptionEvent {
   start: number;
   end: number;
   description: string;
-  // How many overlapping windows saw this independently (2+) before it was
-  // combined into one event — a confidence signal. Absent = seen once.
-  merged?: number;
+  // Merged from overlapping windows — a confidence signal. A count (how many
+  // windows saw it independently, 2+) or a plain flag. Absent = seen once.
+  merged?: number | boolean;
   // Seconds from its window's nearer edge — less context on one side.
   edge_distance?: number;
 }

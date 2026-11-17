@@ -60,14 +60,14 @@ function toAsr(t: Transcript): AsrTranscription | null {
   };
 }
 
-// SDK VideoDescription -> the tester's VideoDescriptionResult. `merged` may be
-// a boolean flag or a count; the panel shows counts (×N), so a boolean is dropped.
+// SDK VideoDescription -> the tester's VideoDescriptionResult. `merged` (a
+// boolean flag or a count) is kept as sent; a null one is dropped.
 function toDescription(d: VideoDescription): VideoDescriptionResult {
   return {
     ...d,
     events: d.events.map((e) => {
       const event = { ...e } as Record<string, unknown>;
-      if (typeof event.merged !== 'number') delete event.merged;
+      if (event.merged === null) delete event.merged;
       return event as unknown as VideoDescriptionResult['events'][number];
     }),
     scenes: d.scenes as VideoDescriptionResult['scenes'],
