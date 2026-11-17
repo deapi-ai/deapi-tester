@@ -281,7 +281,9 @@ class RealtimeHub {
     const { spec } = session;
     const live = () => this.session === session && !session.abort.signal.aborted;
     try {
-      const { client } = createDeapiClient({ apiUrl: spec.apiUrl, apiToken: spec.apiToken });
+      // record: false - this client lives as long as the session and re-authorizes
+      // the channel on every reconnect; nothing reads its traffic log.
+      const { client } = createDeapiClient({ apiUrl: spec.apiUrl, apiToken: spec.apiToken, record: false });
       const rt = client.realtime(spec.clientId, {
         wsUrl: spec.wsUrl,
         appKey: spec.appKey,
