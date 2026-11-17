@@ -31,6 +31,9 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Multi-Profile Config** - Multiple API profiles for different environments (production, staging, etc.)
 - **Light/Dark Theme** - Toggle between light and dark mode with system preference support
 - **Price Calculator** - Pre-calculate costs before sending requests
+- **SDK Transport** - Requests go through the typed deAPI SDK methods (or raw HTTP), with SDK errors and model-default filling visible in the inspector
+- **Webhooks** - Optional webhook fields on every job; deliveries verified with the SDK and listed in Settings
+- **Account & Keys** - Account, usage, payments and API key endpoints (admin keys)
 
 ## Tech Stack
 
@@ -129,6 +132,22 @@ Job status is delivered in real time over deAPI's WebSocket (a Pusher-compatible
 
 > WebSocket settings are non-secret and stored per profile in `data/config.json`; the private-channel auth is proxied through the backend (`/api/ws-auth`) so the API token never leaves the server.
 
+### API transport (SDK)
+
+All deAPI traffic goes through the official TypeScript SDK (`deapi-sdk`). **Settings → API transport** picks how:
+
+- **SDK methods** (default): each endpoint is sent through its typed SDK method — `client.images.generate`, `client.video.animate`, `client.transcription.createPrice`, `client.jobs.status`, `client.keys.list`, ... — so the SDK's own parameter handling, local validation and typed errors are exercised. The job's **Raw** panel shows the method that was called, the SDK error (class such as `ValidationError` or `InsufficientBalanceError`, its `code` and field errors), and when the SDK rejected a call **before sending** (e.g. a non-HTTPS `webhook_url`, or both `image` and `images`) — no HTTP request is made then.
+- **Raw HTTP**: every endpoint goes through the SDK's low-level `client.http.request` exactly as the form values are, with no SDK validation.
+- **SDK: fill model defaults** (default on, SDK transport only): unset width / height / steps / ... are filled from the model card by the SDK. The Raw panel shows the body actually sent, which fields the SDK added, and the catalogue request it made for them.
+
+`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`).
+
+### Webhooks
+
+Every job form has optional **Webhook URL** / **Webhook Secret** fields (under *More options*). The tester can receive the deliveries at `POST /api/webhooks/deapi`: the signature is verified with the SDK's `constructEvent` against the **webhook secret** set on a profile (Settings → edit profile), and received events are listed under **Settings → Webhooks**.
+
+> deAPI only delivers to a **public HTTPS URL**, so receiving webhooks on your machine needs a tunnel (for example `cloudflared` or `ngrok`) that forwards to `http://localhost:3000/api/webhooks/deapi`. Use the tunnel URL as the job's Webhook URL.
+
 ## Usage
 
 1. **Select an endpoint** from the left sidebar (grouped by category: Image, Video, Audio, etc.)
@@ -160,7 +179,9 @@ deapi-tester/
 │   │   │   ├── balance/          # Proxy to deAPI /balance
 │   │   │   ├── files/            # List/serve files from output dir
 │   │   │   ├── uploads/[name]/   # Serve persisted uploaded files
-│   │   │   ├── result/           # Fetch text/JSON results server-side (transcripts)
+│   │   │   ├── result/           # Fetch text/JSON results server-side
+│   │   │   │   └── parsed/       # Transcripts / video descriptions, parsed by the SDK
+│   │   │   ├── webhooks/         # List received webhooks; deapi/ receives + verifies them
 │   │   │   ├── test-connection/  # Check a profile's URL + token before saving
 │   │   │   └── download/         # Download results
 │   ├── components/
@@ -213,6 +234,9 @@ deapi-tester/
 │   └── lib/
 │       ├── endpoint-registry.ts  # Endpoint definitions (form structure only)
 │       ├── deapi-sdk.ts          # deAPI SDK client per profile + raw traffic recorder
+│       ├── sdk-dispatch.ts       # Registry endpoint -> typed SDK method (sdk transport)
+│       ├── proxy-sdk.ts          # Run a typed SDK call, report request/response/SDK error
+│       ├── webhook-storage.ts    # Received webhook deliveries (data/webhooks.json)
 │       ├── config.ts             # Configuration management
 │       ├── storage.ts            # JSON file operations
 │       ├── types.ts              # TypeScript types

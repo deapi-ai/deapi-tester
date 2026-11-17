@@ -2,9 +2,13 @@
 
 ## Adding a New Endpoint
 1. Edit `src/lib/endpoint-registry.ts`
-2. Add entry to `ENDPOINTS` array following existing patterns
+2. Add entry to the registry array following existing patterns (async job endpoints get
+   the optional `webhook_url` / `webhook_secret` fields automatically)
 3. Frontend form generates automatically — no component changes needed
 4. Model options, limits, defaults load dynamically from `/api/models`
+5. Map it to its typed SDK method in `src/lib/sdk-dispatch.ts` (`SDK_DISPATCH`, with a
+   `price` method when it has a price path), or list it in `RAW_ENDPOINTS` with the reason.
+   Then run `node scripts/check-sdk-dispatch.mjs` — it fails for an unmapped endpoint.
 
 ```typescript
 {
