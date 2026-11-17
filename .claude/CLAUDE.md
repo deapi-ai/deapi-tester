@@ -40,6 +40,8 @@ deapi-tester/
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
 │   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile
+│   │   ├── route-core.ts               # SDK-first balance / job-status logic (self-checked)
+│   │   ├── result-url.ts               # resultMediaUrl(): results go through /api/result, never direct
 │   │   ├── config.ts                   # Configuration management
 │   │   ├── types.ts                    # Shared types
 │   │   ├── constants.ts                # Shared constants (status colors, icons)
@@ -119,6 +121,10 @@ deapi-tester/
 - Keep components under ~300 lines; split if larger
 
 ## Architecture Rules
+- Nothing reaches deAPI or its storage except through the SDK: the browser only calls `/api/...`
+  (results via `/api/result`), server code has no bare `fetch()` outside `src/lib/deapi-sdk.ts`
+  (`node scripts/check-no-bypass.mjs`). `src/middleware.ts` serves only `POST /api/webhooks/deapi`
+  to non-localhost requests.
 - Frontend NEVER communicates directly with deAPI — always through backend proxy
 - Proxy adds auth header, logs request/response to history
 - Job status polling via Server-Sent Events (SSE) from backend to frontend

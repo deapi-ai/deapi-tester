@@ -142,13 +142,27 @@ All deAPI traffic goes through the official TypeScript SDK (`deapi-sdk`). **Sett
 
 In the SDK transport the tester is **SDK-first**: success, status codes, error messages, request IDs, prices, balances and job status fields come from the SDK's typed return values and typed errors; the recorded raw traffic only feeds the inspector.
 
-`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`); `node scripts/check-sdk-first.mjs` checks that the balance and job-status payloads come from the SDK even when nothing is recorded.
+`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`); `node scripts/check-sdk-first.mjs` checks that the balance and job-status payloads come from the SDK even when nothing is recorded (and that API errors are never reported as local SDK rejections); `node scripts/check-no-bypass.mjs` checks that nothing reaches deAPI or its storage except through the SDK — the browser only talks to `/api/...` (results are streamed through `/api/result` with the SDK's `downloadStream`, Range requests included) and server code has no bare `fetch()` outside `src/lib/deapi-sdk.ts`.
 
 ### Webhooks
 
 Every job form has optional **Webhook URL** / **Webhook Secret** fields (under *More options*). The tester can receive the deliveries at `POST /api/webhooks/deapi`: the signature is verified with the SDK's `constructEvent` against the **webhook secret** set on a profile (Settings → edit profile), and received events are listed under **Settings → Webhooks**.
 
-> deAPI only delivers to a **public HTTPS URL**, so receiving webhooks on your machine needs a tunnel (for example `cloudflared` or `ngrok`) that forwards to `http://localhost:3000/api/webhooks/deapi`. Use the tunnel URL as the job's Webhook URL.
+deAPI only delivers to a **public HTTPS URL**, so receiving webhooks on your machine needs a tunnel. Use the tunnel URL plus `/api/webhooks/deapi` as the job's Webhook URL.
+
+> **Warning:** a tunnel to the tester exposes the **whole app** — the proxy spends your credits, and history, settings and live events are readable. Tunnel **only the webhook path**. As a second line of defence the tester answers every request that does not come from `localhost` / `127.0.0.1` / `[::1]` with **403**, except `POST /api/webhooks/deapi`.
+
+A path-restricted `cloudflared` tunnel (`~/.cloudflared/config.yml`):
+
+```yaml
+tunnel: <your-tunnel-id>
+credentials-file: /path/to/<your-tunnel-id>.json
+ingress:
+  - hostname: webhooks.example.com
+    path: ^/api/webhooks/deapi$
+    service: http://localhost:3000
+  - service: http_status:404
+```
 
 ## Usage
 

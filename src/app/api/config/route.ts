@@ -16,7 +16,7 @@ function maskToken(token: string): string {
   return '***' + token.slice(-4);
 }
 
-type MaskedProfile = ConfigProfile & { hasToken: boolean; hasWebhookSecret: boolean };
+type MaskedProfile = ConfigProfile & { hasToken: boolean; hasWebhookSecret: boolean; hasClientId: boolean };
 
 // Mask the secrets (API token, webhook secret) of one profile
 function maskProfile(p: ConfigProfile): MaskedProfile {
@@ -26,6 +26,10 @@ function maskProfile(p: ConfigProfile): MaskedProfile {
     hasToken: !!p.apiToken,
     webhookSecret: maskToken(p.webhookSecret ?? ''),
     hasWebhookSecret: !!p.webhookSecret,
+    // The realtime Client ID stays server-side (realtime hub); the browser
+    // only sees that one is set.
+    wsClientId: maskToken(p.wsClientId ?? ''),
+    hasClientId: !!p.wsClientId,
   };
 }
 
@@ -119,9 +123,10 @@ export async function PUT(request: Request) {
               { status: 400 }
             );
           }
-          // A masked secret echoed back ("***abcd") must never overwrite the real one.
-          if (typeof body.updates.webhookSecret === 'string' && body.updates.webhookSecret.startsWith('***')) {
-            delete body.updates.webhookSecret;
+          // A masked value echoed back ("***abcd") must never overwrite the real one.
+          for (const field of ['webhookSecret', 'wsClientId', 'apiToken']) {
+            const value = body.updates[field];
+            if (typeof value === 'string' && value.startsWith('***')) delete body.updates[field];
           }
           const updated = updateProfile(body.profileId, body.updates);
           const config = loadFullConfig();
