@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AppConfig, AppConfigFull, ConfigProfile } from './types';
+import { invalidateDeapiClients } from './deapi-sdk';
 
 const CONFIG_PATH = path.join(process.cwd(), 'data', 'config.json');
 
@@ -202,6 +203,8 @@ export function saveFullConfig(config: AppConfigFull): AppConfigFull {
     const tempPath = CONFIG_PATH + '.tmp';
     fs.writeFileSync(tempPath, JSON.stringify(config, null, 2), 'utf-8');
     fs.renameSync(tempPath, CONFIG_PATH);
+    // Profile or settings may have changed: rebuild SDK clients on next use.
+    invalidateDeapiClients();
 
     return config;
   } catch (error) {

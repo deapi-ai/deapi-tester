@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { JobResult, Transcript, VideoDescription } from 'deapi-sdk';
 import { loadConfig } from '@/lib/config';
-import { createDeapiClient, errorMessage } from '@/lib/deapi-sdk';
+import { getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
 import { getJob } from '@/lib/storage';
 import { AsrSegment, AsrTranscription, VideoDescriptionResult } from '@/lib/types';
 
@@ -101,7 +101,7 @@ export async function GET(request: Request) {
   const config = loadConfig();
   let session;
   try {
-    session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err) }, { status: 400 });
   }
@@ -111,7 +111,7 @@ export async function GET(request: Request) {
 
   try {
     if (kind === 'transcript') {
-      const transcript = await client.transcription.getTranscript(result);
+      const transcript = await recorder.scope(() => client.transcription.getTranscript(result));
       return NextResponse.json({
         sdkMethod: 'client.transcription.getTranscript',
         inline,
@@ -122,7 +122,7 @@ export async function GET(request: Request) {
 
     const sdkMethod = 'client.video.getDescription';
     try {
-      const description = await client.video.getDescription(result);
+      const description = await recorder.scope(() => client.video.getDescription(result));
       const text = inline
         ? typeof result.result === 'string' ? result.result : JSON.stringify(result.result)
         : downloaded()?.text ?? '';

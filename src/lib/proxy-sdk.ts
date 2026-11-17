@@ -63,7 +63,7 @@ export async function sendViaSdk(
   let error: unknown;
   let failed = false;
   try {
-    value = await binding.call(client, input);
+    value = await recorder.scope(() => binding.call(client, input));
   } catch (err) {
     error = err;
     failed = true;

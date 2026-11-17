@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, createDeapiClient, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
+import { apiErrorMessage, getDeapiSession, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { Job } from '@/lib/types';
 
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
       addJob(job);
     }
 
-    const { client, recorder } = createDeapiClient({
+    const { client, recorder } = getDeapiSession({
       apiUrl: config.apiUrl,
       apiToken: config.apiToken,
     });

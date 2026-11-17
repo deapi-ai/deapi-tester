@@ -1,5 +1,5 @@
 import { loadConfig } from '@/lib/config';
-import { createDeapiClient, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
+import { getDeapiSession, errorMessage, parseResponseText } from '@/lib/deapi-sdk';
 import { updateJob, getJobByRequestId } from '@/lib/storage';
 import { Job } from '@/lib/types';
 
@@ -55,7 +55,7 @@ export async function GET(
     // SDK `jobs.status()` (GET /jobs/{id}). The raw payload is persisted and
     // returned unchanged; a payload the SDK's parser rejects (TypeError) is
     // still passed through raw, like an HTTP error body.
-    const { client, recorder } = createDeapiClient({
+    const { client, recorder } = getDeapiSession({
       apiUrl: config.apiUrl,
       apiToken: config.apiToken,
     });

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { createDeapiClient, DeapiSession, describeFormData, RecordedRequest } from '@/lib/deapi-sdk';
+import { getDeapiSession, DeapiSession, describeFormData, RecordedRequest } from '@/lib/deapi-sdk';
 import type { RequestOptions } from 'deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
@@ -204,7 +204,7 @@ export async function POST(request: Request) {
     const fillModelDefaults = transport === 'sdk' && config.sdkFillModelDefaults;
     let session: DeapiSession;
     try {
-      session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken, fillModelDefaults });
+      session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken, fillModelDefaults });
     } catch (err) {
       // A malformed profile API URL: a settings problem, not a server fault.
       return failEarly(err instanceof Error ? err.message : 'Invalid API configuration', 400);

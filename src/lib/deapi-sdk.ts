@@ -12,6 +12,8 @@
 //     keep showing the actual wire traffic.
 //
 // Server-only: never import this from a client component (the token lives here).
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { DeapiClient, DeapiError, ValidationError, type FetchLike } from 'deapi-sdk';
 import { JsonValue, SdkErrorInfo } from './types';
 
@@ -120,6 +122,9 @@ function maskHeaders(headers: Record<string, string>): Record<string, string> {
 // the list is capped at MAX_EXCHANGES (oldest dropped).
 const MAX_EXCHANGES = 1000;
 
+// The recorder of the request being served, for shared clients.
+const requestRecorder = new AsyncLocalStorage<TrafficRecorder>();
+
 export class TrafficRecorder {
   readonly exchanges: RecordedExchange[] = [];
 
@@ -167,12 +172,19 @@ export class TrafficRecorder {
   // Run one SDK call and return its value or error with the exchange it made.
   // Only rethrows when the call failed before ANY HTTP response arrived (network
   // error, timeout, abort) — callers decide how to surface that.
+  // Run `call` with this recorder as the request's recorder: a SHARED client
+  // (getDeapiSession) records into whichever recorder is in scope. Every SDK
+  // call made for a request must run inside scope() / run().
+  scope<T>(call: () => Promise<T>): Promise<T> {
+    return requestRecorder.run(this, call);
+  }
+
   async run<T>(call: () => Promise<T>): Promise<RecordedCall<T>> {
     const start = this.exchanges.length;
     const exchangeAfterStart = () =>
       this.exchanges.length > start ? this.exchanges[this.exchanges.length - 1] : undefined;
     try {
-      const value = await call();
+      const value = await this.scope(call);
       return { value, exchange: exchangeAfterStart() };
     } catch (error) {
       const exchange = exchangeAfterStart();
@@ -238,22 +250,90 @@ function checkProfile(apiUrl: string, apiToken: string): void {
 }
 
 // Throws a readable Error for a bad profile (empty token, malformed API URL).
+// A dedicated client with its own recorder (one-off checks such as
+// test-connection, and the long-lived realtime client with `record: false`).
+// Request handlers use getDeapiSession() instead.
 export function createDeapiClient(options: CreateClientOptions): DeapiSession {
   checkProfile(options.apiUrl, options.apiToken);
   const { baseUrl, rewriteUrl } = resolveSdkBase(options.apiUrl);
   const recorder = new TrafficRecorder(rewriteUrl, options.record ?? true);
-  const client = new DeapiClient({
+  return { client: buildClient(options, baseUrl, recorder.fetch), recorder };
+}
+
+function buildClient(options: CreateClientOptions, baseUrl: string, fetchImpl: FetchLike): DeapiClient {
+  return new DeapiClient({
     apiKey: options.apiToken,
     baseUrl,
     fillModelDefaults: options.fillModelDefaults ?? false,
     maxRetries: options.maxRetries === 'sdk-default' ? undefined : (options.maxRetries ?? 0),
     timeout: options.timeout,
-    fetch: recorder.fetch,
+    fetch: fetchImpl,
     logger: {
       warn: (message: string, ...args: unknown[]) => console.warn(`[deapi-tester] ${message}`, ...args),
     },
   });
-  return { client, recorder };
+}
+
+// ── Shared clients ──────────────────────────────────────────────
+// One DeapiClient per (API URL, token, client settings), reused across requests
+// so per-client SDK state survives — above all the model catalogue that
+// fillModelDefaults reads (fetched once, by the first request that needs it,
+// and recorded on that request). Its fetch hands each request's traffic to the
+// recorder in scope (AsyncLocalStorage), so concurrent requests keep separate
+// inspector traffic. Kept on globalThis so dev HMR does not drop it.
+
+interface SharedEntry {
+  client: DeapiClient;
+  rewriteUrl?: (url: string) => string;
+}
+
+const MAX_SHARED_CLIENTS = 8;
+const globalForClients = globalThis as { __deapiTesterClients?: Map<string, SharedEntry> };
+const sharedClients = (globalForClients.__deapiTesterClients ??= new Map<string, SharedEntry>());
+
+// Drop every shared client (profile or settings changed).
+export function invalidateDeapiClients(): void {
+  sharedClients.clear();
+}
+
+function sharedKey(options: CreateClientOptions): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        options.apiUrl.trim(),
+        options.apiToken.trim(),
+        options.fillModelDefaults ?? false,
+        options.maxRetries ?? 0,
+        options.timeout ?? null,
+      ])
+    )
+    .digest('hex');
+}
+
+// A session for one request: the shared client for these options plus a fresh
+// recorder. Run every SDK call through `recorder.run()` / `recorder.scope()`;
+// traffic outside a scope is sent but not recorded.
+export function getDeapiSession(options: Omit<CreateClientOptions, 'record'>): DeapiSession {
+  checkProfile(options.apiUrl, options.apiToken);
+  const key = sharedKey(options);
+  let entry = sharedClients.get(key);
+  if (!entry) {
+    const { baseUrl, rewriteUrl } = resolveSdkBase(options.apiUrl);
+    const rewrite = rewriteUrl ?? ((url: string) => url);
+    const routedFetch: FetchLike = (input, init) => {
+      const recorder = requestRecorder.getStore();
+      if (recorder) return recorder.fetch(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      return fetch(rewrite(url), init);
+    };
+    entry = { client: buildClient(options, baseUrl, routedFetch), rewriteUrl };
+    if (sharedClients.size >= MAX_SHARED_CLIENTS) {
+      const oldest = sharedClients.keys().next().value;
+      if (oldest !== undefined) sharedClients.delete(oldest);
+    }
+    sharedClients.set(key, entry);
+  }
+  return { client: entry.client, recorder: new TrafficRecorder(entry.rewriteUrl) };
 }
 
 // Parse a raw response body the way the tester always has: JSON when it is,

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, createDeapiClient, errorMessage } from '@/lib/deapi-sdk';
+import { apiErrorMessage, getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
 import { fetchAllPages } from '@/lib/pagination';
 
 // Force dynamic to prevent caching - config can change
@@ -25,7 +25,7 @@ export async function GET() {
       );
     }
 
-    const session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    const session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
     const result = await fetchAllPages(session, '/models');
 
     if (!result.ok) {

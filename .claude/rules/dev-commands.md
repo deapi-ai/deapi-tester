@@ -10,6 +10,16 @@ npm run start    # Start production server
 npm run lint     # Run ESLint
 ```
 
+## Checks
+```bash
+npx tsc --noEmit                      # Type check
+npm run lint                          # ESLint
+node scripts/check-sdk-dispatch.mjs   # Every registry endpoint mapped to a typed SDK method (or raw)
+node scripts/leak-check.mjs --all     # Secrets / private data scan (also runs as the pre-commit hook)
+```
+`check-sdk-dispatch` is a plain node script, not an npm script: package.json cannot be
+committed while its `deapi-sdk` dependency is a local `file:` path (the leak-check hook blocks it).
+
 ## Dev Server Management
 Use the `/dev-server` slash command for server lifecycle:
 - `/dev-server start` — kill existing + start fresh
