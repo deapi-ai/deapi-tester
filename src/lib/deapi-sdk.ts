@@ -13,7 +13,7 @@
 //
 // Server-only: never import this from a client component (the token lives here).
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DeapiClient, DeapiError, ValidationError, type FetchLike } from 'deapi-sdk';
 import { JsonValue, SdkErrorInfo } from './types';
 
@@ -122,8 +122,12 @@ function maskHeaders(headers: Record<string, string>): Record<string, string> {
 // the list is capped at MAX_EXCHANGES (oldest dropped).
 const MAX_EXCHANGES = 1000;
 
-// The recorder of the request being served, for shared clients.
-const requestRecorder = new AsyncLocalStorage<TrafficRecorder>();
+// The recorder of the request being served, for shared clients. Kept on
+// globalThis like the shared-client cache below: after a module reload (dev
+// HMR, a rebuilt SDK) cached clients still read the same storage, otherwise
+// their traffic would go unrecorded and routes would see no response.
+const globalForRecorder = globalThis as { __deapiTesterRequestRecorder?: AsyncLocalStorage<TrafficRecorder> };
+const requestRecorder = (globalForRecorder.__deapiTesterRequestRecorder ??= new AsyncLocalStorage<TrafficRecorder>());
 
 export class TrafficRecorder {
   readonly exchanges: RecordedExchange[] = [];
@@ -188,7 +192,11 @@ export class TrafficRecorder {
       return { value, exchange: exchangeAfterStart() };
     } catch (error) {
       const exchange = exchangeAfterStart();
-      if (!exchange?.response) throw error;
+      // An HTTP response came back (recorded, or known from the SDK's typed
+      // error even when nothing was recorded): report it. Otherwise it is a
+      // transport failure (network, timeout, abort) or a local error: rethrow.
+      const httpError = error instanceof DeapiError && error.statusCode !== undefined;
+      if (!exchange?.response && !httpError) throw error;
       return { error, exchange };
     }
   }
@@ -280,14 +288,21 @@ function buildClient(options: CreateClientOptions, baseUrl: string, fetchImpl: F
 // fillModelDefaults reads (fetched once, by the first request that needs it,
 // and recorded on that request). Its fetch hands each request's traffic to the
 // recorder in scope (AsyncLocalStorage), so concurrent requests keep separate
-// inspector traffic. Kept on globalThis so dev HMR does not drop it.
+// inspector traffic.
 
 interface SharedEntry {
   client: DeapiClient;
   rewriteUrl?: (url: string) => string;
 }
 
-const MAX_SHARED_CLIENTS = 8;
+// Clients are shared per MODULE INSTANCE, not across them: Next bundles each
+// route with its own copy of deapi-sdk (and dev HMR / a rebuilt SDK makes new
+// copies), and a client from another copy throws error classes this copy's
+// `instanceof DeapiError` checks do not recognise. So the cache key carries
+// this module instance's id; the map itself lives on globalThis only so that
+// stale entries can be dropped.
+const MODULE_INSTANCE = randomUUID();
+const MAX_SHARED_CLIENTS = 32;
 const globalForClients = globalThis as { __deapiTesterClients?: Map<string, SharedEntry> };
 const sharedClients = (globalForClients.__deapiTesterClients ??= new Map<string, SharedEntry>());
 
@@ -300,6 +315,7 @@ function sharedKey(options: CreateClientOptions): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
+        MODULE_INSTANCE,
         options.apiUrl.trim(),
         options.apiToken.trim(),
         options.fillModelDefaults ?? false,
@@ -360,6 +376,15 @@ export function apiErrorMessage(body: unknown, status: number): string {
     if (typeof message === 'string' && message) return message;
   }
   return `HTTP ${status}`;
+}
+
+// Message of a typed SDK HTTP error, by the tester's convention: the body's
+// `error`, then its `message`, then the SDK's own message.
+export function typedErrorMessage(err: DeapiError): string {
+  const body = err.body ?? {};
+  if (typeof body.error === 'string' && body.error) return body.error;
+  if (typeof body.message === 'string' && body.message) return body.message;
+  return err.message;
 }
 
 // Message for an error thrown by an SDK call (or anything else).
