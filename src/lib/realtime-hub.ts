@@ -16,37 +16,19 @@
 // Server-only: the API token and the Client ID never leave this module. The SDK
 // redacts both from its errors; the hub scrubs every message once more anyway.
 import { createHash } from 'crypto';
-import {
-  DeapiError,
-  RealtimeError,
-  type JobStatusEvent,
-  type Realtime,
-  type RealtimeStateChange,
-} from 'deapi-sdk';
-import { getActiveProfile, resolveWsAuthUrl } from './config';
+import { type JobStatusEvent, type Realtime, type RealtimeStateChange } from 'deapi-sdk';
+import { loadFullConfig } from './config';
 import { createDeapiClient } from './deapi-sdk';
+import {
+  errorFields as errorFieldsFor,
+  realtimeSettingsOf,
+  type ErrorFields,
+  type RealtimeState,
+} from './realtime-config';
 import { ConfigProfile } from './types';
 
-export type { JobStatusEvent };
-
-export type RealtimeConnectionState =
-  | 'disabled' // the active profile has no usable WebSocket configuration
-  | 'connecting' // first connect in progress (SDK state "connecting")
-  | 'connected' // channel subscription live (SDK "connected")
-  | 'reconnecting' // was live, the SDK is reconnecting (SDK "reconnecting")
-  | 'error'; // connect failed or the SDK gave up (SDK "failed"); the hub retries later
-
-// Snapshot sent to the browser. Never contains the token or the Client ID.
-export interface RealtimeState {
-  state: RealtimeConnectionState;
-  profileId?: string;
-  message?: string; // why disabled / the last connection error
-  errorName?: string; // e.g. RealtimeError, AuthenticationError
-  closeCode?: number; // RealtimeError.closeCode (Pusher close code)
-  statusCode?: number; // HTTP status of a refused channel authorization
-  retryInMs?: number; // set with state "error": the hub retries after this delay
-  since: number; // ms epoch of the last state change
-}
+export type { JobStatusEvent, RealtimeState };
+export type { RealtimeConnectionState } from './realtime-config';
 
 export interface RealtimeSubscriber {
   onEvent: (event: JobStatusEvent) => void;
@@ -60,8 +42,6 @@ const RETRY_DELAY_MS = 30_000;
 // How often the active profile is re-read while someone listens (a profile
 // switch made elsewhere replaces the session).
 const PROFILE_CHECK_MS = 5_000;
-
-const API_PREFIX_RE = /\/api\/v2\/*$/i;
 
 interface SessionSpec {
   key: string; // hash of everything that identifies the connection
@@ -80,47 +60,27 @@ interface Session {
   abort: AbortController;
 }
 
-type ErrorFields = Pick<RealtimeState, 'message' | 'errorName' | 'closeCode' | 'statusCode'>;
-
-// ws(s)://host[:port] from the profile's WebSocket fields. A wsHost that is
-// already a ws:// or wss:// URL is used as-is.
-function wsUrlOf(profile: ConfigProfile): string {
-  const host = (profile.wsHost ?? '').trim().replace(/\/+$/, '');
-  if (/^wss?:\/\//i.test(host)) return host;
-  const tls = profile.wsForceTLS ?? true;
-  const port = profile.wsPort;
-  const defaultPort = tls ? 443 : 80;
-  return `${tls ? 'wss' : 'ws'}://${host}${port && port !== defaultPort ? `:${port}` : ''}`;
-}
-
-// Channel authorization URL to hand the SDK:
-// - the profile's explicit wsAuthUrl when set;
-// - nothing for a standard ".../api/v2" profile, so the SDK derives
-//   <API origin>/broadcasting/auth itself (the path the tester tests);
-// - <apiUrl origin>/broadcasting/auth for a profile URL WITHOUT the prefix:
-//   deapi-sdk.ts then passes the full URL as the SDK baseUrl, and the SDK
-//   default would wrongly become "<apiUrl>/broadcasting/auth".
-function authUrlOf(profile: ConfigProfile): string | undefined {
-  if (profile.wsAuthUrl?.trim()) return resolveWsAuthUrl(profile);
-  if (API_PREFIX_RE.test(profile.apiUrl.trim())) return undefined;
-  return resolveWsAuthUrl(profile) || undefined;
-}
-
 type SpecResult = { spec: SessionSpec } | { disabled: string; profileId?: string };
 
-function specFor(profile: ConfigProfile | undefined): SpecResult {
+// The session spec for the active profile, or why the server opens none. When
+// the user chose to run the SDK in the browser, the page opens its own Realtime
+// session and the server must not open one.
+function activeSpec(): SpecResult {
+  const config = loadFullConfig();
+  const profile = config.profiles.find((p) => p.id === config.activeProfileId);
   if (!profile) return { disabled: 'No active profile' };
-  const profileId = profile.id;
-  if (profile.wsEnabled === false) return { disabled: 'WebSocket disabled for this profile', profileId };
-  const clientId = (profile.wsClientId ?? '').trim();
-  if (!clientId) return { disabled: 'No Client ID configured for this profile', profileId };
-  if (!profile.apiToken?.trim()) return { disabled: 'API token not configured', profileId };
-  const appKey = (profile.wsKey ?? '').trim();
-  if (!appKey || !(profile.wsHost ?? '').trim()) {
-    return { disabled: 'WebSocket key/host not configured for this profile', profileId };
+  if ((config as { sdkRuntime?: unknown }).sdkRuntime === 'browser') {
+    return { disabled: 'SDK runs in the browser', profileId: profile.id };
   }
-  const wsUrl = wsUrlOf(profile);
-  const authUrl = authUrlOf(profile);
+  return specFor(profile);
+}
+
+function specFor(profile: ConfigProfile): SpecResult {
+  const profileId = profile.id;
+  const resolved = realtimeSettingsOf(profile);
+  if ('disabled' in resolved) return { disabled: resolved.disabled, profileId };
+  if (!profile.apiToken?.trim()) return { disabled: 'API token not configured', profileId };
+  const { clientId, wsUrl, appKey, authUrl } = resolved.settings;
   const key = createHash('sha256')
     .update(JSON.stringify([profileId, profile.apiUrl, profile.apiToken, clientId, wsUrl, appKey, authUrl ?? '']))
     .digest('hex');
@@ -129,27 +89,8 @@ function specFor(profile: ConfigProfile | undefined): SpecResult {
   };
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// Error text for the browser: no token, no Client ID.
-function scrub(text: string, spec: SessionSpec): string {
-  let out = text;
-  for (const secret of [spec.apiToken, spec.clientId]) {
-    if (secret) out = out.replace(new RegExp(escapeRegExp(secret), 'g'), '***');
-  }
-  return out;
-}
-
 function errorFields(error: unknown, spec: SessionSpec): ErrorFields {
-  const out: ErrorFields = {
-    message: scrub(error instanceof Error ? error.message : String(error), spec),
-    errorName: error instanceof Error ? error.name : undefined,
-  };
-  if (error instanceof RealtimeError && error.closeCode !== undefined) out.closeCode = error.closeCode;
-  if (error instanceof DeapiError && typeof error.statusCode === 'number') out.statusCode = error.statusCode;
-  return out;
+  return errorFieldsFor(error, { token: spec.apiToken, clientId: spec.clientId });
 }
 
 class RealtimeHub {
@@ -193,7 +134,7 @@ class RealtimeHub {
       prev.closeCode !== next.closeCode ||
       prev.statusCode !== next.statusCode;
     if (!changed) return;
-    this.current = { ...next, since: Date.now() };
+    this.current = { ...next, runtime: 'server', since: Date.now() };
     if (prev.state !== next.state) {
       console.log(`[deapi-tester] realtime: ${prev.state} -> ${next.state}${next.message ? ` (${next.message})` : ''}`);
     }
@@ -229,7 +170,7 @@ class RealtimeHub {
     if (this.subscribers.size === 0) return;
     let result: SpecResult;
     try {
-      result = specFor(getActiveProfile());
+      result = activeSpec();
     } catch (error) {
       result = { disabled: error instanceof Error ? error.message : 'Could not load the configuration' };
     }
