@@ -16,13 +16,22 @@ function maskToken(token: string): string {
   return '***' + token.slice(-4);
 }
 
-// Mask all tokens in profiles
-function maskProfiles(profiles: ConfigProfile[]): (Omit<ConfigProfile, 'apiToken'> & { apiToken: string; hasToken: boolean })[] {
-  return profiles.map(p => ({
+type MaskedProfile = ConfigProfile & { hasToken: boolean; hasWebhookSecret: boolean };
+
+// Mask the secrets (API token, webhook secret) of one profile
+function maskProfile(p: ConfigProfile): MaskedProfile {
+  return {
     ...p,
     apiToken: maskToken(p.apiToken),
     hasToken: !!p.apiToken,
-  }));
+    webhookSecret: maskToken(p.webhookSecret ?? ''),
+    hasWebhookSecret: !!p.webhookSecret,
+  };
+}
+
+// Mask all secrets in profiles
+function maskProfiles(profiles: ConfigProfile[]): MaskedProfile[] {
+  return profiles.map(maskProfile);
 }
 
 // GET /api/config - Load current configuration with all profiles
@@ -89,11 +98,7 @@ export async function PUT(request: Request) {
           });
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...newProfile,
-              apiToken: maskToken(newProfile.apiToken),
-              hasToken: !!newProfile.apiToken,
-            },
+            profile: maskProfile(newProfile),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -114,14 +119,14 @@ export async function PUT(request: Request) {
               { status: 400 }
             );
           }
+          // A masked secret echoed back ("***abcd") must never overwrite the real one.
+          if (typeof body.updates.webhookSecret === 'string' && body.updates.webhookSecret.startsWith('***')) {
+            delete body.updates.webhookSecret;
+          }
           const updated = updateProfile(body.profileId, body.updates);
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...updated,
-              apiToken: maskToken(updated.apiToken),
-              hasToken: !!updated.apiToken,
-            },
+            profile: maskProfile(updated),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -139,11 +144,7 @@ export async function PUT(request: Request) {
           const newProfile = duplicateProfile(body.profileId);
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...newProfile,
-              apiToken: maskToken(newProfile.apiToken),
-              hasToken: !!newProfile.apiToken,
-            },
+            profile: maskProfile(newProfile),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -205,6 +206,26 @@ export async function PUT(request: Request) {
         );
       }
       config.maxPollingAttempts = body.maxPollingAttempts;
+    }
+
+    if (body.apiTransport !== undefined) {
+      if (body.apiTransport !== 'sdk' && body.apiTransport !== 'raw') {
+        return NextResponse.json(
+          { error: "apiTransport must be 'sdk' or 'raw'" },
+          { status: 400 }
+        );
+      }
+      config.apiTransport = body.apiTransport;
+    }
+
+    if (body.sdkFillModelDefaults !== undefined) {
+      if (typeof body.sdkFillModelDefaults !== 'boolean') {
+        return NextResponse.json(
+          { error: 'sdkFillModelDefaults must be a boolean' },
+          { status: 400 }
+        );
+      }
+      config.sdkFillModelDefaults = body.sdkFillModelDefaults;
     }
 
     if (body.fallbackPollIntervalMs !== undefined) {

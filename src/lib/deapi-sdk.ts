@@ -12,8 +12,8 @@
 //     keep showing the actual wire traffic.
 //
 // Server-only: never import this from a client component (the token lives here).
-import { DeapiClient, DeapiError, type FetchLike } from 'deapi-sdk';
-import { JsonValue } from './types';
+import { DeapiClient, DeapiError, ValidationError, type FetchLike } from 'deapi-sdk';
+import { JsonValue, SdkErrorInfo } from './types';
 
 // The SDK takes the API ORIGIN and adds this prefix itself; tester profiles
 // store the full API URL including it.
@@ -201,6 +201,8 @@ export interface CreateClientOptions {
   maxRetries?: number | 'sdk-default';
   // Per-attempt timeout in ms. Default 30 000 (the SDK default).
   timeout?: number;
+  // SDK `fillModelDefaults`. Default false: send exactly what the user entered.
+  fillModelDefaults?: boolean;
 }
 
 // Profile-level validation, so a bad profile reads as such in the UI instead of
@@ -228,7 +230,7 @@ export function createDeapiClient(options: CreateClientOptions): DeapiSession {
   const client = new DeapiClient({
     apiKey: options.apiToken,
     baseUrl,
-    fillModelDefaults: false,
+    fillModelDefaults: options.fillModelDefaults ?? false,
     maxRetries: options.maxRetries === 'sdk-default' ? undefined : (options.maxRetries ?? 0),
     timeout: options.timeout,
     fetch: recorder.fetch,
@@ -268,6 +270,35 @@ export function apiErrorMessage(body: unknown, status: number): string {
 // Message for an error thrown by an SDK call (or anything else).
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
+}
+
+// Inspector view of an error thrown by an SDK call. `local` = the SDK rejected
+// the call before any HTTP request (its own validation), so there is no
+// response to show.
+export function sdkErrorInfo(error: unknown, local: boolean): SdkErrorInfo {
+  const info: SdkErrorInfo = {
+    className: error instanceof Error ? error.name || error.constructor.name : typeof error,
+    message: errorMessage(error),
+    local,
+  };
+  if (error instanceof DeapiError) {
+    if (error.code) info.code = error.code;
+    if (error.statusCode !== undefined) info.statusCode = error.statusCode;
+  }
+  if (error instanceof ValidationError && Object.keys(error.errors).length > 0) {
+    info.errors = error.errors;
+  }
+  return info;
+}
+
+// Path of a recorded request URL (decoded, without query), for matching the
+// SDK's requests against the endpoint the tester meant to call.
+export function requestPath(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url;
+  }
 }
 
 export { DeapiError };

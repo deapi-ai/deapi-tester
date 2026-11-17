@@ -77,6 +77,8 @@ const DEFAULT_CONFIG_FULL: AppConfigFull = {
   pollingIntervalMs: 2000,
   maxPollingAttempts: 120,
   fallbackPollIntervalMs: 10000,
+  apiTransport: 'sdk',
+  sdkFillModelDefaults: true,
 };
 
 // Check if config is old format (flat) or new format (with profiles)
@@ -108,6 +110,8 @@ function migrateOldConfig(oldConfig: OldConfig): AppConfigFull {
     pollingIntervalMs: oldConfig.pollingIntervalMs || DEFAULT_CONFIG_FULL.pollingIntervalMs,
     maxPollingAttempts: oldConfig.maxPollingAttempts || DEFAULT_CONFIG_FULL.maxPollingAttempts,
     fallbackPollIntervalMs: DEFAULT_CONFIG_FULL.fallbackPollIntervalMs,
+    apiTransport: DEFAULT_CONFIG_FULL.apiTransport,
+    sdkFillModelDefaults: DEFAULT_CONFIG_FULL.sdkFillModelDefaults,
   };
 }
 
@@ -180,6 +184,8 @@ export function loadConfig(): AppConfig {
     outputDir: fullConfig.outputDir,
     pollingIntervalMs: fullConfig.pollingIntervalMs,
     maxPollingAttempts: fullConfig.maxPollingAttempts,
+    apiTransport: fullConfig.apiTransport === 'raw' ? 'raw' : 'sdk',
+    sdkFillModelDefaults: fullConfig.sdkFillModelDefaults !== false,
   };
 }
 
@@ -276,6 +282,7 @@ export function updateProfile(profileId: string, updates: Partial<Omit<ConfigPro
   if (updates.wsCluster !== undefined) profile.wsCluster = updates.wsCluster;
   if (updates.wsClientId !== undefined) profile.wsClientId = updates.wsClientId;
   if (updates.wsAuthUrl !== undefined) profile.wsAuthUrl = updates.wsAuthUrl;
+  if (updates.webhookSecret !== undefined) profile.webhookSecret = updates.webhookSecret;
 
   saveFullConfig(fullConfig);
   return profile;

@@ -71,6 +71,12 @@ export const ENDPOINT_GROUPS: EndpointGroupMeta[] = [
     icon: '⚙️',
     description: 'Balance, models, job results',
   },
+  {
+    id: 'account',
+    label: 'Account & Keys',
+    icon: '🔑',
+    description: 'Account, usage, payments, API keys (admin keys only)',
+  },
 ];
 
 // ============================================================
@@ -104,6 +110,98 @@ const modelSelectParam = (): EndpointParam => ({
   type: 'select',
   required: true,
   description: 'AI model to use for generation',
+});
+
+// Webhook fields of a job endpoint. Both optional; the API (and the SDK, which
+// checks them before sending) require an https URL and a 32-255 char secret.
+const webhookParams = (): EndpointParam[] => [
+  {
+    name: 'webhook_url',
+    label: 'Webhook URL',
+    type: 'text',
+    required: false,
+    placeholder: 'https://your-public-host/api/webhooks/deapi',
+    description:
+      'HTTPS URL that receives job events. To receive them in this tester, expose it publicly (e.g. a tunnel) and point it at /api/webhooks/deapi.',
+  },
+  {
+    name: 'webhook_secret',
+    label: 'Webhook Secret',
+    type: 'text',
+    required: false,
+    placeholder: '32-255 characters',
+    description: 'Signs this job\'s webhook deliveries (requires Webhook URL). Set the same value as the profile\'s webhook secret to verify them here.',
+  },
+];
+
+// Query of the account / key usage endpoints.
+const usageParams = (withKeyGrouping: boolean): EndpointParam[] => [
+  {
+    name: 'from',
+    label: 'From',
+    type: 'text',
+    required: false,
+    placeholder: '2026-01-01',
+    description: 'Start of the window (ISO 8601 date or datetime)',
+  },
+  {
+    name: 'to',
+    label: 'To',
+    type: 'text',
+    required: false,
+    placeholder: '2026-01-31',
+    description: 'End of the window (ISO 8601 date or datetime)',
+  },
+  {
+    name: 'group_by',
+    label: 'Group By',
+    type: 'select',
+    required: false,
+    options: [
+      { value: '', label: '(none)' },
+      { value: 'day', label: 'day' },
+      { value: 'hour', label: 'hour' },
+      ...(withKeyGrouping ? [{ value: 'key', label: 'key' }] : []),
+      { value: 'type', label: 'type' },
+      { value: 'model', label: 'model' },
+    ],
+    description: 'Group the report rows',
+  },
+];
+
+// Pagination of the account list endpoints.
+const pageParams = (): EndpointParam[] => [
+  {
+    name: 'page',
+    label: 'Page',
+    type: 'number',
+    required: false,
+    min: 1,
+    step: 1,
+    placeholder: '1',
+    description: 'Page number',
+  },
+  {
+    name: 'limit',
+    label: 'Limit',
+    type: 'number',
+    required: false,
+    min: 1,
+    max: 100,
+    step: 1,
+    placeholder: '50',
+    description: 'Items per page (max 100)',
+  },
+];
+
+const keyIdParam = (): EndpointParam => ({
+  name: 'key_id',
+  label: 'Key ID',
+  type: 'text',
+  required: true,
+  isPathParam: true,
+  placeholder: '123',
+  description: 'API key id (see List Keys)',
 });
 
 const seedParam = (): EndpointParam => ({
@@ -299,7 +397,7 @@ const videoDescriptionParams = (opts?: {
 // ENDPOINT DEFINITIONS
 // ============================================================
 
-export const ENDPOINTS: EndpointDefinition[] = [
+const REGISTRY: EndpointDefinition[] = [
   // ── Image Generation ──────────────────────────────────────
   {
     id: 'txt2img',
@@ -1316,7 +1414,120 @@ export const ENDPOINTS: EndpointDefinition[] = [
       },
     ],
   },
+
+  // ── Account & keys (GET only; ADMIN keys — an API-role key gets 403) ──
+  {
+    id: 'account',
+    name: 'Account',
+    group: 'account',
+    method: 'GET',
+    path: '/account',
+    description: 'Account details',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
+    id: 'account-usage',
+    name: 'Account Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/account/usage',
+    description: 'Usage report for the whole account',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: usageParams(true),
+  },
+
+  {
+    id: 'account-payments',
+    name: 'Payments',
+    group: 'account',
+    method: 'GET',
+    path: '/account/payments',
+    description: 'Payment history (paginated)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: pageParams(),
+  },
+
+  {
+    id: 'key-current',
+    name: 'Current Key',
+    group: 'account',
+    method: 'GET',
+    path: '/key',
+    description: 'The API key making the request',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
+    id: 'key-current-usage',
+    name: 'Current Key Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/key/usage',
+    description: 'Usage report for the API key making the request',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: usageParams(false),
+  },
+
+  {
+    id: 'keys-list',
+    name: 'List Keys',
+    group: 'account',
+    method: 'GET',
+    path: '/keys',
+    description: 'All API keys of the account (paginated)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: pageParams(),
+  },
+
+  {
+    id: 'key-get',
+    name: 'Get Key',
+    group: 'account',
+    method: 'GET',
+    path: '/keys/{key_id}',
+    description: 'One API key by id',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [keyIdParam()],
+  },
+
+  {
+    id: 'key-usage',
+    name: 'Key Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/keys/{key_id}/usage',
+    description: 'Usage report for one API key',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [keyIdParam(), ...usageParams(false)],
+  },
 ];
+
+// Every async job endpoint takes the optional webhook fields. Added here rather
+// than per entry so a new job endpoint gets them automatically.
+export const ENDPOINTS: EndpointDefinition[] = REGISTRY.map((endpoint) =>
+  endpoint.isAsync && !endpoint.priceOnly
+    ? { ...endpoint, params: [...endpoint.params, ...webhookParams()] }
+    : endpoint
+);
 
 // Helper: get endpoints by group
 export function getEndpointsByGroup(group: string): EndpointDefinition[] {

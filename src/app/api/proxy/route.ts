@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { createDeapiClient, DeapiSession, describeFormData } from '@/lib/deapi-sdk';
+import { createDeapiClient, DeapiSession, describeFormData, RecordedRequest } from '@/lib/deapi-sdk';
 import type { RequestOptions } from 'deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
@@ -12,7 +12,12 @@ import {
   enhancementTypeForPath,
   supportsInlineBoost,
 } from '@/lib/prompt-enhancement';
-import { Job, JsonValue, UploadedFile } from '@/lib/types';
+import { MODELS_LIST_ALL, DispatchInput, sdkBinding } from '@/lib/sdk-dispatch';
+import { asJson, sendViaSdk } from '@/lib/proxy-sdk';
+import { Job, JsonValue, SdkCallInfo, UploadedFile } from '@/lib/types';
+
+// Job-only fields: a /price endpoint does not take them.
+const WEBHOOK_FIELDS = ['webhook_url', 'webhook_secret'];
 
 // Price of the inline prompt boost (`enhance_prompt`), quoted by the same
 // endpoint the standalone booster uses. The generation /price endpoints do not
@@ -143,6 +148,12 @@ export async function POST(request: Request) {
       delete params[INLINE_BOOST_FIELD];
       formData?.delete(INLINE_BOOST_FIELD);
     }
+    if (isPriceCalc) {
+      for (const field of WEBHOOK_FIELDS) {
+        delete params[field];
+        formData?.delete(field);
+      }
+    }
 
     // A price check arrives with the same files as the request it quotes. Where
     // the /price contract takes a count instead (reference lists), swap the
@@ -188,9 +199,12 @@ export async function POST(request: Request) {
     const url = config.apiUrl.replace(/\/$/, '') + targetPath;
 
     // All deAPI traffic goes through the SDK (one attempt, raw traffic recorded).
+    // sdk transport: the endpoint's typed SDK method; raw: client.http.request.
+    const transport = config.apiTransport;
+    const fillModelDefaults = transport === 'sdk' && config.sdkFillModelDefaults;
     let session: DeapiSession;
     try {
-      session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+      session = createDeapiClient({ apiUrl: config.apiUrl, apiToken: config.apiToken, fillModelDefaults });
     } catch (err) {
       // A malformed profile API URL: a settings problem, not a server fault.
       return failEarly(err instanceof Error ? err.message : 'Invalid API configuration', 400);
@@ -243,10 +257,44 @@ export async function POST(request: Request) {
       finalUrl = `${url}?${firstPage.toString()}`;
     }
 
+    // Inputs of the typed SDK call (sdk transport). Form values without the
+    // "[File: ...]" placeholders; the files themselves travel separately.
+    const fileFields = new Set(fileEntries.map((f) => f.field));
+    const formParams: Record<string, JsonValue> = {};
+    for (const [key, value] of Object.entries(params)) {
+      if (!fileFields.has(key)) formParams[key] = value;
+    }
+    const pricePayload = buildPriceFilePayload(endpoint.params, fileEntries);
+    const dispatchInput = (signal?: AbortSignal): DispatchInput => ({
+      endpoint,
+      params: formParams,
+      pathParams,
+      // A price check carries the quote's files (reference lists became counts).
+      files: isPriceCalc ? pricePayload.files : fileEntries,
+      signal,
+    });
+
     // Fetch estimated price if endpoint supports price calculation (skip if this IS a price calc request)
     let estimatedPrice: number | undefined;
     let estimateBreakdown: { base?: number; boost?: number } | undefined;
-    if (!isPriceCalc && endpoint.hasPriceCalc && endpoint.priceCalcPath) {
+    const estimateBinding = transport === 'sdk' ? sdkBinding(endpoint.id, 'price') : undefined;
+    if (!isPriceCalc && endpoint.hasPriceCalc && estimateBinding && 'call' in estimateBinding) {
+      // The quote takes the same values minus the job-only fields; reference
+      // lists go as counts (as on the raw path).
+      const estimateParams: Record<string, JsonValue> = { ...formParams, ...pricePayload.counts };
+      for (const field of [INLINE_BOOST_FIELD, ...WEBHOOK_FIELDS]) delete estimateParams[field];
+      try {
+        const call = await recorder.run(() =>
+          estimateBinding.call(client, { endpoint, params: estimateParams, pathParams, files: pricePayload.files })
+        );
+        const res = call.exchange?.response;
+        console.log(`[deapi-tester] Price (${estimateBinding.method}):`, res?.status, res?.text.slice(0, 300));
+        const quoted = (call.value as { price?: unknown } | undefined)?.price;
+        if (call.error === undefined && typeof quoted === 'number') estimatedPrice = quoted;
+      } catch (priceErr) {
+        console.error('[deapi-tester] Price calculation failed:', priceErr);
+      }
+    } else if (!isPriceCalc && endpoint.hasPriceCalc && endpoint.priceCalcPath) {
       try {
         console.log(
           '[deapi-tester] Fetching price from:',
@@ -263,7 +311,7 @@ export async function POST(request: Request) {
           const priceForm = new FormData();
           for (const [key, value] of Object.entries(params)) {
             if (fileEntries.some((f) => f.field === key)) continue; // skip file placeholders
-            if (key === INLINE_BOOST_FIELD) continue; // not part of the /price contract
+            if (key === INLINE_BOOST_FIELD || WEBHOOK_FIELDS.includes(key)) continue; // not part of the /price contract
             if (value !== undefined && value !== null) {
               priceForm.append(key, String(value));
             }
@@ -280,6 +328,7 @@ export async function POST(request: Request) {
         } else {
           const priceParams = { ...params };
           delete priceParams[INLINE_BOOST_FIELD]; // not part of the /price contract
+          for (const field of WEBHOOK_FIELDS) delete priceParams[field];
           priceOptions = { json: priceParams };
         }
 
@@ -389,9 +438,82 @@ export async function POST(request: Request) {
     let rawResponseHeaders: Record<string, string> = {};
     let responseOk: boolean;
     let responseStatus: number;
+    let sdkInfo: SdkCallInfo;
+    // The request to report; default: the first one this call made.
+    let sentRequest: RecordedRequest | undefined;
+
+    // The typed SDK method for this call (sdk transport), or why there is none.
+    const binding =
+      transport !== 'sdk'
+        ? { raw: 'raw transport (API transport setting)' }
+        : shouldFetchAllPages
+          ? endpoint.id === 'models'
+            ? MODELS_LIST_ALL
+            : { raw: 'tester page walk (no SDK method)' }
+          : sdkBinding(endpoint.id, isPriceCalc ? 'price' : 'submit');
 
     try {
-      if (shouldFetchAllPages) {
+      if ('call' in binding) {
+        const result = await sendViaSdk(session, binding, dispatchInput(controller.signal), targetPath, fillModelDefaults);
+        sdkInfo = result.sdk;
+        sentRequest = result.request;
+
+        if (!result.response) {
+          // The SDK refused the call before sending anything (its own
+          // validation): no HTTP request, no response.
+          const message = `SDK rejected the request before sending: ${result.sdk.error?.message ?? 'unknown error'}`;
+          sentRequest = {
+            ...job.rawRequest,
+            headers: {},
+            body: { _not_sent: 'No HTTP request was made.', form_values: job.rawRequest.body },
+          };
+          job.rawRequest = sentRequest;
+          updateJob(jobId, {
+            status: 'failed',
+            error: message,
+            rawResponse: null,
+            sdk: sdkInfo,
+            completedAt: new Date().toISOString(),
+          });
+          return NextResponse.json({
+            success: false,
+            jobId,
+            error: message,
+            rawRequest: job.rawRequest,
+            rawResponse: null,
+            sdk: sdkInfo,
+          }, { status: 400 });
+        }
+
+        const response = result.response;
+        responseOk = response.ok;
+        responseStatus = response.status;
+        rawResponseHeaders = response.headers;
+        if (binding === MODELS_LIST_ALL && response.ok) {
+          // The SDK walked the pages; report its merged (parsed) list.
+          const models = Array.isArray(result.value) ? result.value : [];
+          rawResponse = {
+            data: asJson(models),
+            _tester: {
+              merged_pages: true,
+              sdk_method: binding.method,
+              pages_fetched: result.targets.length,
+              items: models.length,
+            },
+          };
+        } else {
+          try {
+            rawResponse = JSON.parse(response.text);
+          } catch {
+            rawResponse = {
+              error: `Non-JSON response from API (HTTP ${response.status})`,
+              status: response.status,
+              body: response.text.slice(0, 4000),
+            };
+          }
+        }
+      } else if (shouldFetchAllPages) {
+        sdkInfo = { transport, method: 'client.http.get', rawReason: binding.raw };
         const paged = await fetchAllPages(session, targetPath, {
           query: pagedQuery,
           signal: controller.signal,
@@ -418,6 +540,7 @@ export async function POST(request: Request) {
           rawResponse = paged.body;
         }
       } else {
+        sdkInfo = { transport, method: 'client.http.request', rawReason: binding.raw };
         // The SDK maps HTTP errors to typed errors; the recorder keeps the raw
         // response either way, and that is what the tester reports. Only a
         // request that got no HTTP response at all throws (-> outer catch).
@@ -448,14 +571,15 @@ export async function POST(request: Request) {
       }
     } finally {
       clearTimeout(timeoutId);
-      // Log what the SDK actually sent (first request of this call) in place of
-      // the pre-send placeholder.
-      const sent = recorder.exchanges[firstExchangeIndex]?.request;
+      // Log what was actually sent in place of the pre-send placeholder.
+      const sent = sentRequest ?? recorder.exchanges[firstExchangeIndex]?.request;
       if (sent) {
         job.rawRequest = sent;
         updateJob(jobId, { rawRequest: sent });
       }
     }
+    job.sdk = sdkInfo;
+    updateJob(jobId, { sdk: sdkInfo });
 
     // Update job with response
     if (!responseOk) {
@@ -473,6 +597,7 @@ export async function POST(request: Request) {
         error: rawResponse.error || rawResponse.message || `HTTP ${responseStatus}`,
         rawRequest: job.rawRequest,
         rawResponse,
+        sdk: sdkInfo,
       }, { status: responseStatus });
     }
 
@@ -500,6 +625,7 @@ export async function POST(request: Request) {
         isAsync: true,
         rawRequest: job.rawRequest,
         rawResponse,
+        sdk: sdkInfo,
       });
     }
 
@@ -573,6 +699,7 @@ export async function POST(request: Request) {
       isAsync: false,
       rawRequest: job.rawRequest,
       rawResponse,
+      sdk: sdkInfo,
     });
 
   } catch (error) {

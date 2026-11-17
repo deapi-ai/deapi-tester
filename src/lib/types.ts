@@ -90,7 +90,8 @@ export type EndpointGroup =
   | 'image-utils'
   | 'embeddings'
   | 'prompt-enhancement'
-  | 'utility';
+  | 'utility'
+  | 'account';
 
 export interface EndpointGroupMeta {
   id: EndpointGroup;
@@ -158,6 +159,62 @@ export interface Job {
     negativePrompt?: string | null;
     negativePromptOriginal?: string | null;
   } | null;
+  // How the request went through the deAPI SDK (transport, typed method, SDK
+  // error details). Absent on jobs recorded before the SDK integration.
+  sdk?: SdkCallInfo;
+}
+
+// ── deAPI SDK transport ──────────────────────────────────────
+// `sdk`: each registry endpoint is sent through its typed SDK method
+// (client.images.generate, ...). `raw`: the generic client.http.request proxy.
+export type ApiTransport = 'sdk' | 'raw';
+
+// A typed SDK error (or a local SDK validation error), for the inspector.
+export interface SdkErrorInfo {
+  className: string;               // e.g. ValidationError, InsufficientBalanceError, Error
+  message: string;
+  code?: string;                   // API error `code`, when sent
+  statusCode?: number;
+  errors?: Record<string, string[]>; // ValidationError field errors
+  // True when the SDK rejected the call before sending anything (no HTTP request).
+  local: boolean;
+}
+
+// A request the SDK made besides the endpoint call itself (e.g. the model
+// catalogue it reads for fillModelDefaults).
+export interface SdkExtraRequest {
+  method: string;
+  url: string;
+  status?: number;
+}
+
+export interface SdkCallInfo {
+  transport: ApiTransport;
+  // The SDK method that was called, e.g. "client.images.generate", or
+  // "client.http.request" for the generic proxy / endpoints without a typed method.
+  method: string;
+  // Why no typed method was used (raw transport, or no SDK method for the endpoint).
+  rawReason?: string;
+  fillModelDefaults?: boolean;
+  error?: SdkErrorInfo;
+  extraRequests?: SdkExtraRequest[];
+  // Body fields the SDK added (e.g. filled from the model card) / form fields it did not send.
+  addedFields?: string[];
+  droppedFields?: string[];
+}
+
+// A webhook delivery received at /api/webhooks/deapi (data/webhooks.json).
+export interface WebhookRecord {
+  id: string;
+  receivedAt: string;
+  verified: boolean;
+  profileName?: string;            // profile whose webhookSecret verified it
+  error?: string;                  // why verification / parsing failed
+  event?: string;                  // job.completed, job.failed, ...
+  deliveryId?: string;
+  requestId?: string;              // data.job_request_id
+  status?: string;                 // data.status
+  payload: JsonValue;              // the body (parsed JSON, or a text snippet)
 }
 
 // Configuration Profile (for multiple API keys/environments)
@@ -176,6 +233,9 @@ export interface ConfigProfile {
   wsCluster?: string;              // Pusher cluster (cosmetic for self-hosted), e.g. "mt1"
   wsClientId?: string;             // private channel id: private-client.{id} (from dashboard)
   wsAuthUrl?: string;              // broadcasting/auth URL; blank = derive from apiUrl origin
+  // Secret that signs webhook deliveries for this profile (verified by
+  // /api/webhooks/deapi). Secret like the token: masked in config responses.
+  webhookSecret?: string;
 }
 
 // Full configuration with multiple profiles
@@ -186,6 +246,8 @@ export interface AppConfigFull {
   pollingIntervalMs: number;       // default 2000 (legacy; submit-time price/poll spacing)
   maxPollingAttempts: number;      // default 120 — caps reconciliation ticks per job
   fallbackPollIntervalMs: number;  // default 10000 — reconciliation poll cadence (WS is primary)
+  apiTransport: ApiTransport;      // default 'sdk' — typed SDK methods vs generic HTTP proxy
+  sdkFillModelDefaults: boolean;   // default true — SDK `fillModelDefaults` in sdk transport
 }
 
 // Flat configuration (for backward compatibility with existing code)
@@ -195,6 +257,8 @@ export interface AppConfig {
   outputDir: string;
   pollingIntervalMs?: number;      // default 2000
   maxPollingAttempts?: number;     // default 120 (4 minutes)
+  apiTransport: ApiTransport;
+  sdkFillModelDefaults: boolean;
 }
 
 // Model data from deAPI /models endpoint

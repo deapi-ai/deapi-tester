@@ -16,6 +16,7 @@ import { useSettings } from '@/components/SettingsContext';
 import { JobTranscription } from '@/components/jobs/JobTranscription';
 import { JobVideoDescription } from '@/components/jobs/JobVideoDescription';
 import { JobPromptBoost } from '@/components/jobs/JobPromptBoost';
+import { JobSdkInfo } from '@/components/jobs/JobSdkInfo';
 
 interface PollUpdate {
   timestamp: number;
@@ -472,6 +473,7 @@ export function JobRow({
       {/* Expanded Raw Request & Response */}
       {isRawExpanded && (job.rawRequest || job.rawResponse || (showResponseHeaders && hasResponseHeaders)) && (
         <div className="px-4 pb-3 space-y-2">
+          {job.sdk && <JobSdkInfo sdk={job.sdk} />}
           {job.rawRequest && (
             <div className="bg-[var(--surface-inset)] border border-[var(--border-dim)] rounded p-2">
               <div className="flex items-center justify-between mb-1">
