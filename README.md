@@ -18,7 +18,7 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Endpoint Browser** - Browse and select from all available deAPI endpoints organized by category
 - **Dynamic Forms** - Automatically generated forms based on endpoint parameters with model-aware limits and defaults
 - **Dynamic Models** - Model options, limits, defaults, voices, and languages auto-discovered from API (zero code changes to add models)
-- **Real-Time Job Tracking** - Live status, progress, and previews over WebSocket (Pusher/soketi) for async operations, with polling as an automatic fallback
+- **Real-Time Job Tracking** - Live status, progress, and previews from the SDK's realtime session (server-side, relayed to the browser over Server-Sent Events), with polling as an automatic fallback
 - **Request Inspector** - View raw request/response JSON for debugging
 - **Job History** - Persistent history of all requests with status, cost, and results
 - **Result Preview** - Inline previews for images, videos, and audio
@@ -85,7 +85,7 @@ A ready-to-use **Production** profile (pointing at `https://api.deapi.ai/api/v2`
 **Option 1: UI Configuration (Recommended for local use)**
 
 1. Click the **gear icon** in the top right corner
-2. Enter your deAPI token (and, optionally, a per-profile WebSocket **Client ID** — see [Real-Time Updates](#real-time-updates-websocket))
+2. Enter your deAPI token (and, optionally, a per-profile WebSocket **Client ID** — see [Real-Time Updates](#real-time-updates-sdk-realtime))
 3. Create additional profiles for other environments if needed
 4. Click **Save** — your configuration is written to `data/config.json` (created on first save)
 
@@ -121,16 +121,16 @@ DEAPI_FALLBACK_POLLING_INTERVAL_MS=10000
 - `data/history.json` - excluded from git (your job history)
 - `output/` - excluded from git (generated files)
 
-### Real-Time Updates (WebSocket)
+### Real-Time Updates (SDK Realtime)
 
-Job status is delivered in real time over deAPI's WebSocket (a Pusher-compatible **soketi** server), with HTTP polling kept as an automatic fallback.
+Realtime status comes from the deAPI SDK's `Realtime` session, opened server-side (`src/lib/realtime-hub.ts`) and relayed to the browser over Server-Sent Events (`/api/events`); the token and Client ID never reach the browser. HTTP polling stays as an automatic fallback.
 
-- **WebSocket = primary.** Live `processing` → `done` status, progress, and image previews stream over the socket. The connection indicator sits in the header, left of the balance: **WS live / connecting / down / off**.
-- **Polling = fallback.** A slow reconciliation poll runs only when the socket is quiet (configurable via the **Fallback poll interval** setting, default 10s). It is also what surfaces **failures**, which deAPI delivers via webhooks rather than over the socket.
+- **Realtime = primary.** Live `processing` → `done` status, progress, and image previews arrive through the SDK session (one WebSocket for the active profile, shared by every open tab). The connection indicator sits in the header, left of the balance: **WS live / connecting / reconnecting / down / off** — the SDK's own connection states.
+- **Polling = fallback.** A slow reconciliation poll runs only when realtime is quiet (configurable via the **Fallback poll interval** setting, default 10s). It is also what surfaces **failures**, which deAPI delivers via webhooks rather than over the socket.
 - **What you need to enable it:** the per-profile **API token** plus a **Client ID** (your private channel `private-client.{id}`), taken from the [deAPI dashboard](https://app.deapi.ai). Add the Client ID in **Settings → edit profile → WebSocket**. Without a Client ID, the profile simply runs on polling — nothing breaks.
-- **Per-environment connection** (key, host, port) **auto-fills** from the profile's API URL for production (the built-in preset), so in most cases the Client ID is the only field you add. All of these are editable in the profile's WebSocket section; for any other environment, enter its WebSocket key and host there.
+- **Per-environment connection** (key, host, port, TLS) **auto-fills** from the profile's API URL for production (the built-in preset), so in most cases the Client ID is the only field you add. All of these are editable in the profile's WebSocket section; for any other environment, enter its WebSocket key and host there. An explicit **auth URL** override is honoured via the SDK's `authUrl` realtime option (blank = `<API origin>/broadcasting/auth`). The profile's **cluster** field no longer has an effect.
 
-> WebSocket settings are non-secret and stored per profile in `data/config.json`; the private-channel auth is proxied through the backend (`/api/ws-auth`) so the API token never leaves the server.
+> WebSocket settings are stored per profile in `data/config.json` and read only by the server; switching or editing the active profile re-opens the session for the new profile.
 
 ### API transport (SDK)
 
@@ -170,7 +170,7 @@ deapi-tester/
 │   │   ├── globals.css           # Global styles, CSS variables, theme definitions
 │   │   ├── api/
 │   │   │   ├── proxy/            # Proxy requests to deAPI
-│   │   │   ├── ws-auth/          # WebSocket private-channel auth proxy
+│   │   │   ├── events/           # SSE stream of realtime job status (SDK Realtime)
 │   │   │   ├── jobs/[id]/        # One-shot job status fetch + persist (poll fallback)
 │   │   │   ├── endpoints/        # GET endpoint registry
 │   │   │   ├── history/          # Job history CRUD
@@ -188,11 +188,11 @@ deapi-tester/
 │   │   ├── Providers.tsx         # Root providers (Contexts + Toast)
 │   │   ├── BalanceContext.tsx     # Balance state (useBalance hook)
 │   │   ├── ModelsContext.tsx      # Models cache (useModelsContext hook)
-│   │   ├── JobSocketContext.tsx   # WebSocket (Pusher/soketi) realtime job updates
+│   │   ├── JobSocketContext.tsx   # Realtime job updates (subscribes to /api/events)
 │   │   ├── ThemeContext.tsx       # Theme state (useTheme hook)
 │   │   ├── SettingsContext.tsx    # Shared app settings (useSettings hook)
 │   │   ├── Toast.tsx             # Toast notifications (useToast hook)
-│   │   ├── WsIndicator.tsx       # Header WebSocket status indicator
+│   │   ├── WsIndicator.tsx       # Header realtime connection indicator
 │   │   ├── ConfigPanel.tsx       # Quick profile switcher (header)
 │   │   ├── ConfigDrawer.tsx      # Full settings drawer (profiles + WebSocket)
 │   │   ├── EndpointSelector.tsx  # Endpoint browser
@@ -234,6 +234,7 @@ deapi-tester/
 │   └── lib/
 │       ├── endpoint-registry.ts  # Endpoint definitions (form structure only)
 │       ├── deapi-sdk.ts          # deAPI SDK client per profile + raw traffic recorder
+│       ├── realtime-hub.ts       # Server-side SDK Realtime session, fanned out to /api/events
 │       ├── sdk-dispatch.ts       # Registry endpoint -> typed SDK method (sdk transport)
 │       ├── proxy-sdk.ts          # Run a typed SDK call, report request/response/SDK error
 │       ├── webhook-storage.ts    # Received webhook deliveries (data/webhooks.json)
@@ -285,7 +286,7 @@ The form is automatically generated. Model options, limits, and defaults are loa
 ## Architecture
 
 - All requests to deAPI go through the backend proxy (`/api/proxy`) which adds the Authorization header and logs to history
-- Real-time job status arrives over a WebSocket (Pusher/soketi) via `JobSocketContext`; private-channel auth is proxied through `/api/ws-auth` so the token stays server-side. A slow reconciliation poll (`/api/jobs/[id]`, every `fallbackPollIntervalMs`) is the fallback and surfaces failures (delivered by webhook, not over the socket)
+- Real-time job status comes from the SDK's `Realtime` session, opened server-side (`src/lib/realtime-hub.ts`) and relayed to the browser over Server-Sent Events (`/api/events`, consumed by `JobSocketContext`); the token and Client ID never reach the browser. A slow reconciliation poll (`/api/jobs/[id]`, every `fallbackPollIntervalMs`) is the fallback and surfaces failures (delivered by webhook, not over the socket)
 - Endpoint registry defines form **structure** only (field names, types, required flags)
 - All model data (slugs, limits, defaults, voices, languages) comes dynamically from `/api/models`
 - Adding a new model to deAPI requires **zero code changes** — it auto-appears in the UI

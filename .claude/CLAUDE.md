@@ -23,6 +23,7 @@ deapi-tester/
 │   │   ├── api/
 │   │   │   ├── proxy/route.ts          # Proxy to deAPI (adds auth, logs; sdk or raw transport)
 │   │   │   ├── webhooks/deapi/route.ts # Receive webhooks (SDK constructEvent signature check)
+│   │   │   ├── events/route.ts         # SSE stream of realtime job status (SDK Realtime)
 │   │   │   ├── result/parsed/route.ts  # Transcripts / video descriptions parsed by the SDK
 │   │   │   ├── poll/[id]/route.ts      # SSE stream for job status
 │   │   │   ├── endpoints/route.ts      # GET endpoint registry
@@ -38,6 +39,7 @@ deapi-tester/
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
+│   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile
 │   │   ├── config.ts                   # Configuration management
 │   │   ├── types.ts                    # Shared types
 │   │   ├── constants.ts                # Shared constants (status colors, icons)

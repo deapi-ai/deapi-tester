@@ -114,15 +114,25 @@ function maskHeaders(headers: Record<string, string>): Record<string, string> {
 // Records every HTTP exchange the SDK makes through the injected fetch. (The
 // SDK's `onResponse` hook only sees status + headers; the inspector also needs
 // the request body and the raw response text, so this stays a fetch wrapper.)
+//
+// Meant for short-lived, per-request clients: callers index into `exchanges`.
+// A long-lived client (the realtime hub) passes `record: false`; as a backstop
+// the list is capped at MAX_EXCHANGES (oldest dropped).
+const MAX_EXCHANGES = 1000;
+
 export class TrafficRecorder {
   readonly exchanges: RecordedExchange[] = [];
 
-  constructor(private readonly rewriteUrl: (url: string) => string = (url) => url) {}
+  constructor(
+    private readonly rewriteUrl: (url: string) => string = (url) => url,
+    private readonly record: boolean = true
+  ) {}
 
   readonly fetch: FetchLike = async (input, init) => {
     const url = this.rewriteUrl(
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     );
+    if (!this.record) return fetch(url, init);
     const exchange: RecordedExchange = {
       request: {
         method: (init?.method || 'GET').toUpperCase(),
@@ -132,6 +142,7 @@ export class TrafficRecorder {
       },
     };
     this.exchanges.push(exchange);
+    if (this.exchanges.length > MAX_EXCHANGES) this.exchanges.splice(0, this.exchanges.length - MAX_EXCHANGES);
 
     const response = await fetch(url, init);
     // Read the body once, keep it, and hand the SDK an equivalent Response.
@@ -203,6 +214,10 @@ export interface CreateClientOptions {
   timeout?: number;
   // SDK `fillModelDefaults`. Default false: send exactly what the user entered.
   fillModelDefaults?: boolean;
+  // Record the traffic (default true). A long-lived client (e.g. the realtime
+  // hub, which authorizes a channel on every reconnect) passes false so the
+  // recorder does not grow; URLs are still rewritten for non-standard profiles.
+  record?: boolean;
 }
 
 // Profile-level validation, so a bad profile reads as such in the UI instead of
@@ -226,7 +241,7 @@ function checkProfile(apiUrl: string, apiToken: string): void {
 export function createDeapiClient(options: CreateClientOptions): DeapiSession {
   checkProfile(options.apiUrl, options.apiToken);
   const { baseUrl, rewriteUrl } = resolveSdkBase(options.apiUrl);
-  const recorder = new TrafficRecorder(rewriteUrl);
+  const recorder = new TrafficRecorder(rewriteUrl, options.record ?? true);
   const client = new DeapiClient({
     apiKey: options.apiToken,
     baseUrl,
