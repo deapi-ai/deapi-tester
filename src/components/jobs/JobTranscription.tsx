@@ -40,20 +40,6 @@ function speakerColor(speaker: string): string {
   return SPEAKER_COLORS[hash % SPEAKER_COLORS.length];
 }
 
-// The structured result is a JSON object with `text` and (when timestamps were
-// requested) `segments`. Anything else — plain transcripts, error pages — stays text.
-function parseStructured(text: string): AsrTranscription | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const obj = value as Record<string, unknown>;
-    if (typeof obj.text !== 'string' && !Array.isArray(obj.segments)) return null;
-    return obj as AsrTranscription;
-  } catch {
-    return null;
-  }
-}
-
 function MetaBadges({ meta }: { meta: TranscriptionMeta }) {
   const tsLevel = meta.ts_level ?? 'none';
   return (
@@ -179,21 +165,23 @@ export function JobTranscription({ job, resultUrl }: JobTranscriptionProps) {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/result?url=${encodeURIComponent(resultUrl)}`);
+      // Fetched and parsed server-side by the SDK (transcription.getTranscript).
+      const query = new URLSearchParams({ kind: 'transcript', jobId: job.id, url: resultUrl });
+      const res = await fetch(`/api/result/parsed?${query.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load result');
       setResult({
         text: data.text,
         size: data.size,
         truncated: data.truncated,
-        parsed: parseStructured(data.text),
+        parsed: data.parsed ?? null,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load result');
     } finally {
       setIsLoading(false);
     }
-  }, [resultUrl]);
+  }, [job.id, resultUrl]);
 
   if (!meta && !sourceMetadata) return null;
 

@@ -28,6 +28,9 @@ interface LoadedResult {
   truncated: boolean;
   inline: boolean;
   parsed: VideoDescriptionResult | null;
+  // Set when the SDK could not parse the document (then `parsed` comes from
+  // the tester's lenient fallback below, if it can read it at all).
+  sdkError?: string;
 }
 
 type View = 'events' | 'scenes' | 'meta' | 'raw';
@@ -37,8 +40,9 @@ type View = 'events' | 'scenes' | 'meta' | 'raw';
 // the header claimed. Below it is rounding noise.
 const SHORT_DECODE_TOLERANCE_S = 0.5;
 
-// deAPI validates `events` (numeric start/end + description) before it stores
-// the document; `scenes` and `meta` are carried through from the worker as-is.
+// Fallback only, for documents the SDK's parser rejects (see sdkError): deAPI
+// validates `events` (numeric start/end + description) before it stores the
+// document; `scenes` and `meta` are carried through from the worker as-is.
 function parseDescription(text: string): VideoDescriptionResult | null {
   try {
     const value: unknown = JSON.parse(text);
@@ -160,36 +164,31 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
   const [view, setView] = useState<View>('events');
 
   const load = useCallback(async () => {
-    if (inlineResult) {
-      setResult({
-        text: inlineResult,
-        size: new TextEncoder().encode(inlineResult).length,
-        truncated: false,
-        inline: true,
-        parsed: parseDescription(inlineResult),
-      });
-      return;
-    }
-    if (!resultUrl) return;
+    if (!inlineResult && !resultUrl) return;
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/result?url=${encodeURIComponent(resultUrl)}`);
+      // Fetched (inline result or result_url) and parsed server-side by the SDK
+      // (video.getDescription).
+      const query = new URLSearchParams({ kind: 'video-description', jobId: job.id });
+      if (resultUrl) query.set('url', resultUrl);
+      const res = await fetch(`/api/result/parsed?${query.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load result');
       setResult({
         text: data.text,
         size: data.size,
         truncated: data.truncated,
-        inline: false,
-        parsed: parseDescription(data.text),
+        inline: data.inline === true,
+        parsed: data.parsed ?? parseDescription(data.text),
+        sdkError: data.sdkError,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load result');
     } finally {
       setIsLoading(false);
     }
-  }, [inlineResult, resultUrl]);
+  }, [job.id, inlineResult, resultUrl]);
 
   const hasResult = !!inlineResult || !!resultUrl;
   if (!hasResult && !sourceMetadata) return null;
@@ -302,6 +301,11 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
             {sourceMetadata && <KeyValueGrid entries={sourceMetadata} />}
 
             {error && <p className="text-[10px] text-red-400 font-mono">{error}</p>}
+            {result?.sdkError && (
+              <p className="text-[10px] text-amber-300 font-mono">
+                SDK could not parse this document ({result.sdkError}); shown with the tester&apos;s lenient reader.
+              </p>
+            )}
 
             {result && !parsed && (
               <pre className="text-[11px] font-mono text-[var(--text-primary)] whitespace-pre-wrap max-h-80 overflow-auto">
