@@ -14,7 +14,7 @@
 // Server-only: never import this from a client component (the token lives here).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { DeapiClient, DeapiError, ValidationError, type FetchLike } from 'deapi-sdk';
+import { DeapiClient, DeapiError, type FetchLike } from 'deapi-sdk';
 import { JsonValue, SdkErrorInfo } from './types';
 
 // The SDK takes the API ORIGIN and adds this prefix itself; tester profiles
@@ -32,8 +32,25 @@ export interface RecordedResponse {
   status: number;
   ok: boolean;
   headers: Record<string, string>;
-  // Raw body text, exactly as received (parse with parseResponseText).
+  // Raw body text, exactly as received (parse with parseResponseText). For a
+  // binary body (media) only a placeholder: it is never read or decoded.
   text: string;
+  binary?: boolean;
+}
+
+// Bodies the recorder reads as text. Anything else (images, video, audio,
+// octet-stream, unknown) is passed through unread: decoding binary as text
+// would corrupt it, and reading a large result would defeat streaming.
+function isTextual(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const type = contentType.toLowerCase();
+  return (
+    type.startsWith('text/') ||
+    type.includes('json') ||
+    type.includes('xml') ||
+    type.includes('javascript') ||
+    type.includes('x-www-form-urlencoded')
+  );
 }
 
 export interface RecordedExchange {
@@ -59,11 +76,33 @@ function formatFileSize(bytes: number): string {
 
 // Readable FormData representation for logs: text fields verbatim, files as
 // "[File: name, 12.3KB]", repeated keys collected into arrays.
+// Request fields that are secrets: never stored or shown in clear (history,
+// inspector, proxy responses) — only `***` + the last 4 characters.
+const SECRET_FIELDS = new Set(['webhook_secret']);
+
+export function maskSecret(value: string): string {
+  return value ? `***${value.slice(-4)}` : '';
+}
+
+// Copy of a logged body / params object with its secret fields masked.
+export function maskSecretFields<T extends JsonValue>(value: T): T {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const out: { [key: string]: JsonValue } = {};
+  for (const [key, field] of Object.entries(value)) {
+    out[key] = SECRET_FIELDS.has(key) && typeof field === 'string' ? maskSecret(field) : field;
+  }
+  return out as T;
+}
+
 export function describeFormData(form: FormData): { [key: string]: JsonValue } {
   const out: { [key: string]: JsonValue } = { _type: 'multipart/form-data' };
   form.forEach((value, key) => {
     const entry: string =
-      typeof value === 'string' ? value : `[File: ${value.name}, ${formatFileSize(value.size)}]`;
+      typeof value !== 'string'
+        ? `[File: ${value.name}, ${formatFileSize(value.size)}]`
+        : SECRET_FIELDS.has(key)
+          ? maskSecret(value)
+          : value;
     const existing = out[key];
     if (existing === undefined) {
       out[key] = entry;
@@ -80,12 +119,19 @@ function describeBody(body: BodyInit | null | undefined): JsonValue {
   if (body === undefined || body === null) return null;
   if (typeof body === 'string') {
     try {
-      return JSON.parse(body) as JsonValue;
+      return maskSecretFields(JSON.parse(body) as JsonValue);
     } catch {
       return body;
     }
   }
   if (body instanceof FormData) return describeFormData(body);
+  if (body instanceof URLSearchParams) {
+    const out: { [key: string]: JsonValue } = { _type: 'application/x-www-form-urlencoded' };
+    body.forEach((value, key) => {
+      out[key] = SECRET_FIELDS.has(key) ? maskSecret(value) : value;
+    });
+    return out;
+  }
   return '[binary body]';
 }
 
@@ -154,12 +200,23 @@ export class TrafficRecorder {
     if (this.exchanges.length > MAX_EXCHANGES) this.exchanges.splice(0, this.exchanges.length - MAX_EXCHANGES);
 
     const response = await fetch(url, init);
-    // Read the body once, keep it, and hand the SDK an equivalent Response.
-    const text = await response.text();
     const headers: Record<string, string> = {};
     response.headers.forEach((value, key) => {
       headers[key] = value;
     });
+    const contentType = response.headers.get('content-type');
+    if (!isTextual(contentType)) {
+      exchange.response = {
+        status: response.status,
+        ok: response.ok,
+        headers,
+        text: `[binary body${contentType ? `: ${contentType}` : ''}, not recorded]`,
+        binary: true,
+      };
+      return response;
+    }
+    // Read the body once, keep it, and hand the SDK an equivalent Response.
+    const text = await response.text();
     exchange.response = { status: response.status, ok: response.ok, headers, text };
 
     return new Response(NULL_BODY_STATUSES.has(response.status) ? null : text, {
@@ -195,8 +252,7 @@ export class TrafficRecorder {
       // An HTTP response came back (recorded, or known from the SDK's typed
       // error even when nothing was recorded): report it. Otherwise it is a
       // transport failure (network, timeout, abort) or a local error: rethrow.
-      const httpError = error instanceof DeapiError && error.statusCode !== undefined;
-      if (!exchange?.response && !httpError) throw error;
+      if (!exchange?.response && httpStatusOf(error) === undefined) throw error;
       return { error, exchange };
     }
   }
@@ -378,35 +434,87 @@ export function apiErrorMessage(body: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
-// Message of a typed SDK HTTP error, by the tester's convention: the body's
-// `error`, then its `message`, then the SDK's own message.
-export function typedErrorMessage(err: DeapiError): string {
-  const body = err.body ?? {};
-  if (typeof body.error === 'string' && body.error) return body.error;
-  if (typeof body.message === 'string' && body.message) return body.message;
-  return err.message;
+// ── SDK errors, duck-typed ──────────────────────────────────────
+// Never `instanceof DeapiError`: Next bundles a copy of deapi-sdk per route (and
+// HMR / a rebuilt SDK makes more), so an error can come from another copy whose
+// classes this one does not know. The SDK's error fields are read instead.
+
+type ErrorFields = {
+  name?: unknown;
+  message?: unknown;
+  statusCode?: unknown;
+  body?: unknown;
+  code?: unknown;
+  errors?: unknown;
+  headers?: unknown;
+};
+
+const fieldsOf = (error: unknown): ErrorFields =>
+  error && typeof error === 'object' ? (error as ErrorFields) : {};
+
+// HTTP status of an SDK error that came from an HTTP response, else undefined.
+export function httpStatusOf(error: unknown): number | undefined {
+  const status = fieldsOf(error).statusCode;
+  return typeof status === 'number' && Number.isFinite(status) ? status : undefined;
 }
 
-// Message for an error thrown by an SDK call (or anything else).
+// True for an SDK error carrying an API error response (status >= 400).
+export function isHttpError(error: unknown): boolean {
+  const status = httpStatusOf(error);
+  return status !== undefined && status >= 400;
+}
+
+// The parsed error body of an SDK HTTP error ({} when none).
+export function errorBodyOf(error: unknown): Record<string, unknown> {
+  const body = fieldsOf(error).body;
+  return body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+}
+
+// Response headers of an SDK HTTP error, as a plain record.
+export function errorHeadersOf(error: unknown): Record<string, string> {
+  const headers = fieldsOf(error).headers;
+  const out: Record<string, string> = {};
+  if (headers instanceof Headers) headers.forEach((value, key) => (out[key] = value));
+  return out;
+}
+
+// Message for an error thrown by an SDK call (or anything else). Never empty:
+// falls back to the error's name, then its HTTP status.
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unknown error';
+  const f = fieldsOf(error);
+  if (typeof f.message === 'string' && f.message) return f.message;
+  if (typeof f.name === 'string' && f.name) return f.name;
+  const status = httpStatusOf(error);
+  if (status !== undefined) return `HTTP ${status}`;
+  return typeof error === 'string' && error ? error : 'Error';
+}
+
+// Message of an SDK HTTP error by the tester's convention: the body's `error`,
+// then its `message`, then the SDK's own message.
+export function typedErrorMessage(error: unknown): string {
+  const body = errorBodyOf(error);
+  if (typeof body.error === 'string' && body.error) return body.error;
+  if (typeof body.message === 'string' && body.message) return body.message;
+  return errorMessage(error);
 }
 
 // Inspector view of an error thrown by an SDK call. `local` = the SDK rejected
 // the call before any HTTP request (its own validation), so there is no
 // response to show.
 export function sdkErrorInfo(error: unknown, local: boolean): SdkErrorInfo {
+  const f = fieldsOf(error);
   const info: SdkErrorInfo = {
-    className: error instanceof Error ? error.name || error.constructor.name : typeof error,
+    className:
+      (typeof f.name === 'string' && f.name) ||
+      (error instanceof Error ? error.constructor.name : typeof error),
     message: errorMessage(error),
     local,
   };
-  if (error instanceof DeapiError) {
-    if (error.code) info.code = error.code;
-    if (error.statusCode !== undefined) info.statusCode = error.statusCode;
-  }
-  if (error instanceof ValidationError && Object.keys(error.errors).length > 0) {
-    info.errors = error.errors;
+  if (typeof f.code === 'string' && f.code) info.code = f.code;
+  const status = httpStatusOf(error);
+  if (status !== undefined) info.statusCode = status;
+  if (f.errors && typeof f.errors === 'object' && !Array.isArray(f.errors) && Object.keys(f.errors).length > 0) {
+    info.errors = f.errors as Record<string, string[]>;
   }
   return info;
 }

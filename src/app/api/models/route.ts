@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, DeapiError, getDeapiSession, errorMessage, typedErrorMessage } from '@/lib/deapi-sdk';
+import { apiErrorMessage, getDeapiSession, errorMessage, httpStatusOf, isHttpError, typedErrorMessage } from '@/lib/deapi-sdk';
 import { fetchAllPages } from '@/lib/pagination';
 import { asJson } from '@/lib/proxy-sdk';
 
@@ -34,8 +34,8 @@ export async function GET() {
         const models = await session.recorder.scope(() => session.client.models.listAll());
         return NextResponse.json({ data: asJson(models) }, { headers });
       } catch (err) {
-        if (err instanceof DeapiError && err.statusCode !== undefined && err.statusCode >= 400) {
-          return NextResponse.json({ error: typedErrorMessage(err) }, { status: err.statusCode });
+        if (isHttpError(err)) {
+          return NextResponse.json({ error: typedErrorMessage(err) }, { status: httpStatusOf(err) });
         }
         if (err instanceof Error && (err.name === 'NetworkError' || err.name === 'AbortError')) throw err;
         warning = `SDK could not read the catalogue (${errorMessage(err)}); showing the raw list`;

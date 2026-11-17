@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadFullConfig } from '@/lib/config';
-import { createDeapiClient, DeapiError, errorMessage, typedErrorMessage } from '@/lib/deapi-sdk';
+import { createDeapiClient, errorMessage, httpStatusOf, typedErrorMessage } from '@/lib/deapi-sdk';
 
 // POST /api/test-connection - Verify a profile's API URL + token reach a live
 // deAPI by listing /models through the SDK. Used by the settings drawer BEFORE saving a profile,
@@ -43,12 +43,13 @@ export async function POST(request: Request) {
       await client.models.list({ limit: 1 });
       return NextResponse.json({ ok: true, status: 200 });
     } catch (err) {
-      if (err instanceof DeapiError && err.statusCode !== undefined) {
-        if (err.statusCode >= 400) {
-          return NextResponse.json({ ok: false, status: err.statusCode, error: typedErrorMessage(err) });
+      const status = httpStatusOf(err);
+      if (status !== undefined) {
+        if (status >= 400) {
+          return NextResponse.json({ ok: false, status, error: typedErrorMessage(err) });
         }
         // A 2xx that is not JSON: usually a URL pointing at a web page, not the API.
-        return NextResponse.json({ ok: false, status: err.statusCode, error: `Not a deAPI response: ${err.message}` });
+        return NextResponse.json({ ok: false, status, error: `Not a deAPI response: ${errorMessage(err)}` });
       }
       if (err instanceof TypeError) {
         // JSON, but not a models list.
@@ -58,7 +59,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: 0, error: `Cannot reach API: ${errorMessage(err)}` });
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json({ ok: false, status: 0, error: message });
+    return NextResponse.json({ ok: false, status: 0, error: errorMessage(error) });
   }
 }

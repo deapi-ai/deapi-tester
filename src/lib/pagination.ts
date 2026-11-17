@@ -1,4 +1,4 @@
-import { DeapiError, DeapiSession, parseResponseText } from './deapi-sdk';
+import { DeapiSession, errorBodyOf, errorMessage, httpStatusOf, parseResponseText } from './deapi-sdk';
 
 // Shared pagination walker for deAPI list endpoints.
 //
@@ -73,9 +73,11 @@ export async function fetchAllPages(
       // else the SDK error's parsed body. A 200 that isn't JSON is an upstream
       // fault, not a client error.
       const response = call.exchange?.response;
-      const err = call.error instanceof DeapiError ? call.error : undefined;
-      const status = response?.status ?? err?.statusCode ?? 502;
-      const body = response ? parseResponseText(response) : (err?.body ?? { error: err?.message ?? 'Request failed' });
+      const status = response?.status ?? httpStatusOf(call.error) ?? 502;
+      const errBody = errorBodyOf(call.error);
+      const body = response
+        ? parseResponseText(response)
+        : Object.keys(errBody).length > 0 ? errBody : { error: errorMessage(call.error) };
       return {
         ok: false,
         status: status >= 400 ? status : 502,

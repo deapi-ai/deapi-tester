@@ -14,6 +14,9 @@ register(pathToFileURL('scripts/ts-hooks.mjs').href);
 const { DeapiClient } = await import('deapi-sdk');
 const { TrafficRecorder } = await import(pathToFileURL('src/lib/deapi-sdk.ts').href);
 const { balanceCore, jobStatusCore } = await import(pathToFileURL('src/lib/route-core.ts').href);
+const { sendViaSdk } = await import(pathToFileURL('src/lib/proxy-sdk.ts').href);
+const { sdkBinding } = await import(pathToFileURL('src/lib/sdk-dispatch.ts').href);
+const { getEndpointById } = await import(pathToFileURL('src/lib/endpoint-registry.ts').href);
 
 const json = (status, body) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -36,6 +39,11 @@ const API = {
     json(200, { data: { status: 'error', error_code: 'WORKER_ERROR', error_reason: 'GPU fell over' } }),
   '/api/v2/jobs/req-queued': () => json(200, { data: { status: 'pending', progress: 0 } }),
   '/api/v2/jobs/req-missing': () => json(404, { message: 'No query results' }),
+  '/api/v2/audio/speech/price': () =>
+    json(422, {
+      message: 'The instruct field is required for voice_design mode.',
+      errors: { instruct: ['The instruct field is required for voice_design mode.'] },
+    }),
 };
 
 function session({ record, unauthorized = false }) {
@@ -46,7 +54,7 @@ function session({ record, unauthorized = false }) {
     return answer ? answer() : json(404, { message: `no stub for ${path}` });
   };
   const recorder = new TrafficRecorder(undefined, record);
-  const client = new DeapiClient({ apiKey: 'not-a-real-key', baseUrl: 'https://example.com', fetch: recorder.fetch, maxRetries: 0 });
+  const client = new DeapiClient({ apiKey: 'not-a-real-key', baseUrl: 'https://example.com', fetch: recorder.fetch, maxRetries: 0, fillModelDefaults: false });
   // The recorder wraps the stub: point its passthrough at the stub too.
   globalThis.fetch = fetch;
   return { client, recorder };
@@ -127,6 +135,73 @@ for (const record of [false, true]) {
   await check(`raw job 404 (${tag})`, async () => {
     const r = await jobStatusCore(session({ record }), 'req-missing', 'raw');
     assert.equal(r.status, 404);
+  });
+}
+
+// ── Proxy error classification (sendViaSdk) ──
+const tts = getEndpointById('txt2audio');
+const ttsInput = { endpoint: tts, params: { model: 'Qwen3_TTS', text: 'hello', mode: 'voice_design', lang: 'English' }, pathParams: {}, files: [] };
+const fakeBinding = (method, call) => ({ method, call });
+
+for (const record of [false, true]) {
+  const tag = record ? 'recorded' : 'NOT recorded';
+
+  await check(`API 422 is an API error, not a local rejection (${tag})`, async () => {
+    const r = await sendViaSdk(session({ record }), sdkBinding('txt2audio', 'price'), ttsInput, '/audio/speech/price', 'price', false);
+    assert.ok(r.outcome, 'outcome present (the request was sent)');
+    assert.equal(r.outcome.ok, false);
+    assert.equal(r.outcome.status, 422); // never 502
+    assert.equal(r.outcome.error, 'The instruct field is required for voice_design mode.');
+    assert.equal(r.sdk.error.local, false);
+    assert.equal(r.sdk.error.className, 'ValidationError');
+    assert.equal(r.sdk.error.statusCode, 422);
+    assert.deepEqual(r.sdk.error.errors, { instruct: ['The instruct field is required for voice_design mode.'] });
+  });
+
+  await check(`HTTP error from another SDK copy (not instanceof) keeps its status (${tag})`, async () => {
+    const foreign = Object.assign(new Error('The selected model does not exist. (and 2 more errors)'), {
+      name: 'ValidationError',
+      statusCode: 422,
+      body: { message: 'The selected model does not exist. (and 2 more errors)' },
+      errors: { model: ['The selected model does not exist.'] },
+    });
+    const binding = fakeBinding('client.audio.synthesizePrice', async () => {
+      throw foreign;
+    });
+    const r = await sendViaSdk(session({ record }), binding, ttsInput, '/audio/speech/price', 'price', false);
+    assert.equal(r.outcome.status, 422);
+    assert.equal(r.outcome.error, 'The selected model does not exist. (and 2 more errors)');
+    assert.equal(r.sdk.error.local, false);
+    assert.equal(r.sdk.error.className, 'ValidationError');
+  });
+
+  await check(`local SDK validation is "rejected before sending" (${tag})`, async () => {
+    const img2img = getEndpointById('img2img');
+    const png = new Uint8Array([1, 2, 3]);
+    const input = {
+      endpoint: img2img,
+      params: { prompt: 'x', model: 'm' },
+      pathParams: {},
+      files: [
+        { field: 'image', file: new File([png], 'a.png', { type: 'image/png' }) },
+        { field: 'images[]', file: new File([png], 'b.png', { type: 'image/png' }) },
+      ],
+    };
+    const s = session({ record });
+    const r = await sendViaSdk(s, sdkBinding('img2img', 'price'), input, '/images/edits/price', 'price', false);
+    assert.equal(r.outcome, undefined);
+    assert.equal(r.sdk.error.local, true);
+    assert.match(r.sdk.error.message, /either 'image' or 'images'/);
+    assert.equal(s.recorder.exchanges.length, 0);
+  });
+
+  await check(`an error without a message never reads "unknown error" (${tag})`, async () => {
+    const binding = fakeBinding('client.images.generate', async () => {
+      throw new TypeError('');
+    });
+    const r = await sendViaSdk(session({ record }), binding, ttsInput, '/images/generations', 'submit', false);
+    assert.equal(r.sdk.error.local, true);
+    assert.equal(r.sdk.error.message, 'TypeError');
   });
 }
 

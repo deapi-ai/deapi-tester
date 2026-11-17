@@ -9,9 +9,12 @@
 //
 // The raw transport (client.http.request) is raw by definition: its outcome is
 // read from the response body.
-import { DeapiError } from 'deapi-sdk';
 import {
   DeapiSession,
+  errorBodyOf,
+  errorHeadersOf,
+  errorMessage,
+  httpStatusOf,
   RecordedExchange,
   RecordedRequest,
   RecordedResponse,
@@ -46,13 +49,6 @@ export function asJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
 }
 
-function headersRecord(headers: Headers | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  headers?.forEach((value, key) => {
-    out[key] = value;
-  });
-  return out;
-}
 
 // The tester's message convention for an API error body: error, then message.
 function bodyMessage(body: unknown): string | undefined {
@@ -100,19 +96,22 @@ export function outcomeFromValue(
 
 // Failure: fields from the SDK's typed error.
 export function outcomeFromError(error: unknown, response?: RecordedResponse): CallOutcome {
-  const headers = response?.headers ?? (error instanceof DeapiError ? headersRecord(error.headers) : {});
-  if (error instanceof DeapiError && error.statusCode !== undefined && error.statusCode >= 400) {
-    const body = error.body && Object.keys(error.body).length > 0 ? error.body : undefined;
+  const headers = response?.headers ?? errorHeadersOf(error);
+  const status = httpStatusOf(error);
+  if (status !== undefined && status >= 400) {
+    // An API error response (ValidationError 422, NotFoundError 404, ...).
+    const body = errorBodyOf(error);
+    const hasBody = Object.keys(body).length > 0;
     return {
       ok: false,
-      status: error.statusCode,
-      error: bodyMessage(body) ?? error.message,
-      rawResponse: response ? parseResponseText(response) : asJson(body ?? { error: error.message }),
+      status,
+      error: bodyMessage(body) ?? errorMessage(error),
+      rawResponse: response ? parseResponseText(response) : asJson(hasBody ? body : { error: errorMessage(error) }),
       rawResponseHeaders: headers,
     };
   }
   // A response the SDK could not use (non-JSON 2xx, unexpected shape).
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   return {
     ok: false,
     status: 502,
@@ -179,10 +178,9 @@ export async function sendViaSdk(
 
   if (failed) {
     if (isTransportError(error)) throw error;
-    const httpError = error instanceof DeapiError && error.statusCode !== undefined;
-    // Neither an HTTP error nor anything sent to the endpoint: the SDK's own
-    // validation refused the call.
-    if (!httpError && targets.length === 0) {
+    // Neither an API response (an SDK error with a status code) nor anything
+    // recorded going to the endpoint: the SDK's own validation refused the call.
+    if (httpStatusOf(error) === undefined && targets.length === 0) {
       sdk.error = sdkErrorInfo(error, true);
       return { sdk, targets };
     }

@@ -6,8 +6,7 @@
 // client.jobs.status()) or its typed errors (DeapiError.statusCode / body).
 // The recorded raw exchange only fills the inspector, and everything works when
 // nothing was recorded. raw transport: client.http.get, read from the body.
-import { DeapiError } from 'deapi-sdk';
-import { DeapiSession, parseResponseText } from './deapi-sdk';
+import { DeapiSession, errorBodyOf, errorMessage, isHttpError, httpStatusOf, parseResponseText } from './deapi-sdk';
 import { asJson, outcomeFromError, outcomeFromRawCall } from './proxy-sdk';
 import { ApiTransport, Job, JsonValue } from './types';
 
@@ -159,10 +158,11 @@ export async function jobStatusCore(
 
   if (call.error !== undefined) {
     const err = call.error;
-    if (err instanceof DeapiError && err.statusCode !== undefined && err.statusCode >= 400) {
+    if (isHttpError(err)) {
       // The API's error body as sent (e.g. 404 { message }), from the typed error.
-      const body = err.body && Object.keys(err.body).length > 0 ? asJson(err.body) : { error: err.message };
-      return { status: err.statusCode, body };
+      const errBody = errorBodyOf(err);
+      const body = Object.keys(errBody).length > 0 ? asJson(errBody) : { error: errorMessage(err) };
+      return { status: httpStatusOf(err) as number, body };
     }
     const outcome = outcomeFromError(err, response);
     return { status: outcome.status, body: { error: outcome.error ?? 'Request failed' } };

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { loadHistory, deleteJob, clearHistory, getJob, addJob, generateJobId } from '@/lib/storage';
 import { getEndpointById } from '@/lib/endpoint-registry';
 import { Job, JsonValue } from '@/lib/types';
+import { maskSecretFields } from '@/lib/deapi-sdk';
 
 // GET /api/history - Get all jobs or single job by ID
 export async function GET(request: Request) {
@@ -39,8 +40,10 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const endpointId: string = body.endpointId;
-    const params: Record<string, JsonValue> =
-      body.params && typeof body.params === 'object' ? body.params : {};
+    // Secrets (webhook_secret) are never stored in clear.
+    const params: Record<string, JsonValue> = maskSecretFields(
+      body.params && typeof body.params === 'object' ? body.params : {}
+    );
 
     const endpoint = getEndpointById(endpointId);
     if (!endpoint) {

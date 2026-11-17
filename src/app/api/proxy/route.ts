@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { getDeapiSession, DeapiSession, describeFormData, RecordedRequest } from '@/lib/deapi-sdk';
+import {
+  getDeapiSession,
+  DeapiSession,
+  describeFormData,
+  errorMessage as errorText,
+  maskSecretFields,
+  RecordedRequest,
+} from '@/lib/deapi-sdk';
 import type { RequestOptions } from 'deapi-sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
@@ -230,7 +237,7 @@ export async function POST(request: Request) {
     } else {
       headers['Content-Type'] = 'application/json';
       sendOptions = endpoint.method === 'POST' ? { json: params } : {};
-      bodyForLog = params;
+      bodyForLog = maskSecretFields(params);
     }
 
     // Only paginate GETs - the flag is meaningless for a POST body, and a price
@@ -401,7 +408,7 @@ export async function POST(request: Request) {
       id: jobId,
       requestId: '', // Will be updated after response
       endpointId: jobEndpointId,
-      params: { ...pathParams, ...params }, // Include path params in logged params
+      params: maskSecretFields({ ...pathParams, ...params }), // path params included; secrets masked
       rawRequest: {
         method: endpoint.method,
         url: finalUrl,
@@ -462,7 +469,7 @@ export async function POST(request: Request) {
         if (!result.outcome) {
           // The SDK refused the call before sending anything (its own
           // validation): no HTTP request, no response.
-          const message = `SDK rejected the request before sending: ${result.sdk.error?.message ?? 'unknown error'}`;
+          const message = `SDK rejected the request before sending: ${result.sdk.error?.message || result.sdk.error?.className || 'Error'}`;
           sentRequest = {
             ...job.rawRequest,
             headers: {},
@@ -665,7 +672,7 @@ export async function POST(request: Request) {
 
   } catch (error) {
     console.error('[deapi-tester] POST /api/proxy error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    const errorMessage = errorText(error);
     // Don't leave a pre-created job stuck (e.g. in 'sending'/'pending') when the
     // request throws before a response was recorded — mark it failed so the UI
     // reflects the error instead of spinning forever.
