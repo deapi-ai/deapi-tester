@@ -3,21 +3,7 @@ import { loadHistory, deleteJob, clearHistory, getJob, getJobByRequestId, addJob
 import { getEndpointById } from '@/lib/endpoint-registry';
 import { Job, JsonValue } from '@/lib/types';
 import { maskSecretFields } from '@/lib/deapi-sdk';
-
-// Defence in depth for jobs written by the page ("SDK runs on: browser"): the
-// page masks secrets already; never store a token or webhook secret in clear.
-function sanitize(update: Partial<Job>): Partial<Job> {
-  const out: Partial<Job> = { ...update };
-  if (out.params) out.params = maskSecretFields(out.params);
-  if (out.rawRequest) {
-    const headers: Record<string, string> = {};
-    for (const [key, value] of Object.entries(out.rawRequest.headers ?? {})) {
-      headers[key] = key.toLowerCase() === 'authorization' ? 'Bearer ***' : value;
-    }
-    out.rawRequest = { ...out.rawRequest, headers, body: maskSecretFields(out.rawRequest.body) };
-  }
-  return out;
-}
+import { sanitizeJobWrite as sanitize } from '@/lib/history-sanitize';
 
 // GET /api/history - Get all jobs or single job by ID
 export async function GET(request: Request) {

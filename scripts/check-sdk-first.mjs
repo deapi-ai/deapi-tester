@@ -216,7 +216,22 @@ const { runProxyRequest, proxyInputFromJson, proxyInputFromFormData } = await im
   pathToFileURL('src/lib/request-engine.ts').href
 );
 
+// GET /websocket answers with the account's realtime Client ID: it must never
+// be recorded or returned in clear (***+last 4; channel private-client.***).
+const WS_ID = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
+const websocketAnswer = () =>
+  json(200, {
+    data: {
+      client_id: WS_ID,
+      channel: `private-client.${WS_ID}`,
+      event: 'request.status.updated',
+      auth_endpoint: 'https://example.com/broadcasting/auth',
+      connection: { protocol: 'pusher', key: 'app-key', host: 'ws.example.com', port: 443, tls: true },
+    },
+  });
+
 Object.assign(API, {
+  '/api/v2/websocket': websocketAnswer,
   '/api/v2/images/generations/price': () => json(200, { data: { price: 0.0042 } }),
   '/api/v2/images/generations': () => json(200, { data: { request_id: 'req-123' } }),
   '/api/v2/images/background-removals/price': () => json(200, { data: { price: 0.001 } }),
@@ -282,6 +297,7 @@ const CASES = {
   'API 422 (sent, refused by the API)': () =>
     proxyInputFromJson({ _endpointId: 'txt2audio', _priceCalc: true, model: 'Qwen3_TTS', text: 'hello', mode: 'voice_design', lang: 'English' }),
   'unknown endpoint': () => proxyInputFromJson({ _endpointId: 'nope' }),
+  'WebSocket Config (Client ID masked)': () => proxyInputFromJson({ _endpointId: 'websocket-config' }),
 };
 
 async function runEngine(runtime, makeInput) {
@@ -315,6 +331,7 @@ for (const [name, makeInput] of Object.entries(CASES)) {
         const text = JSON.stringify(job) + JSON.stringify(run.result.body);
         assert.ok(!text.includes(WEBHOOK_SECRET), 'webhook secret stored or returned in clear');
         assert.ok(!text.includes('not-a-real-key'), 'API key stored or returned');
+        assert.ok(!text.includes(WS_ID), 'realtime Client ID stored or returned in clear');
       }
     }
   });
@@ -354,6 +371,46 @@ await check('engine: local SDK validation is a 400 "rejected before sending"', a
   assert.equal(result.body.rawResponse, null);
   assert.ok(result.body.rawRequest.body._not_sent);
   assert.equal(jobs[0].status, 'failed');
+});
+
+await check('engine: WebSocket Config is recorded and answered with the Client ID masked', async () => {
+  for (const runtime of ['server', 'browser']) {
+    const { result, jobs } = await runEngine(runtime, CASES['WebSocket Config (Client ID masked)']);
+    assert.equal(result.status, 200, runtime);
+    assert.equal(result.body.sdk.method, 'client.websocketConfig');
+    for (const raw of [result.body.rawResponse, jobs[0].rawResponse]) {
+      assert.equal(raw.data.client_id, `***${WS_ID.slice(-4)}`, runtime);
+      assert.equal(raw.data.channel, 'private-client.***', runtime);
+      assert.equal(raw.data.connection.host, 'ws.example.com'); // the rest stays as sent
+    }
+  }
+  // Nothing recorded: the proxy reports the SDK's value, masked the same way.
+  const r = await sendViaSdk(session({ record: false }), sdkBinding('websocket-config', 'submit'), { endpoint: getEndpointById('websocket-config'), params: {}, pathParams: {}, files: [] }, '/websocket', 'submit', false);
+  assert.ok(!JSON.stringify(r.outcome.rawResponse).includes(WS_ID), 'Client ID in the SDK-value fallback');
+  assert.equal(r.value.client_id, WS_ID); // the SDK itself got the real value
+});
+
+await check('masking: raw text keeps its form, ids masked everywhere', async () => {
+  const { maskRealtimeIds } = await import(pathToFileURL('src/lib/sdk-traffic.ts').href);
+  const text = `{"client_id": "${WS_ID}", "channel":"private-client.${WS_ID}", "note":"id ${WS_ID}", "count": 12345678}`;
+  const masked = maskRealtimeIds(text);
+  assert.equal(masked, `{"client_id": "***${WS_ID.slice(-4)}", "channel":"private-client.***", "note":"id ***${WS_ID.slice(-4)}", "count": 12345678}`);
+  assert.equal(maskRealtimeIds('{"client_id":42}'), '{"client_id":"***42"}');
+  assert.equal(maskRealtimeIds('channel_name=private-client.abc-123&socket_id=1.2'), 'channel_name=private-client.***&socket_id=1.2');
+  assert.equal(maskRealtimeIds(masked), masked); // idempotent
+});
+
+await check('history writes from the page are masked again (token, webhook secret, Client ID)', async () => {
+  const { sanitizeJobWrite } = await import(pathToFileURL('src/lib/history-sanitize.ts').href);
+  const clean = sanitizeJobWrite({
+    params: { webhook_secret: WEBHOOK_SECRET },
+    rawRequest: { method: 'POST', url: 'https://example.com/broadcasting/auth', headers: { Authorization: 'Bearer not-a-real-key' }, body: { channel_name: `private-client.${WS_ID}` } },
+    rawResponse: { data: { client_id: WS_ID, channel: `private-client.${WS_ID}` } },
+  });
+  const text = JSON.stringify(clean);
+  for (const secret of [WS_ID, WEBHOOK_SECRET, 'not-a-real-key']) assert.ok(!text.includes(secret), 'stored in clear');
+  assert.equal(clean.rawResponse.data.client_id, `***${WS_ID.slice(-4)}`);
+  assert.equal(clean.rawRequest.body.channel_name, 'private-client.***');
 });
 
 await check('engine: an API error keeps its status and is not local', async () => {
@@ -399,17 +456,7 @@ await check('realtime: wsEnabled false disables', async () => {
 });
 
 await check('websocket-config: discovered settings with the Client ID masked', async () => {
-  const id = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
-  API['/api/v2/websocket'] = () =>
-    json(200, {
-      data: {
-        client_id: id,
-        channel: `private-client.${id}`,
-        event: 'request.status.updated',
-        auth_endpoint: 'https://example.com/broadcasting/auth',
-        connection: { protocol: 'pusher', key: 'app-key', host: 'ws.example.com', port: 443, tls: true },
-      },
-    });
+  const id = WS_ID;
   const r = await websocketConfigCore(session({ record: true }));
   assert.equal(r.status, 200);
   const d = r.body.discovered;

@@ -88,6 +88,49 @@ export function maskSecretFields<T extends JsonValue>(value: T): T {
   return out as T;
 }
 
+// The realtime Client ID (GET /websocket's `client_id`, the private channel
+// `private-client.<id>`) is never recorded or shown in clear either: history
+// rows, the inspector and proxy responses get `***` + last 4 for client_id and
+// `private-client.***` for the channel, in both "SDK runs on" modes (the
+// in-page recorder is this same code). The SDK itself still receives the real
+// response.
+const CLIENT_ID_FIELD = /("client_id"\s*:\s*)("((?:[^"\\]|\\.)*)"|-?\d+)/g;
+const PRIVATE_CHANNEL = /private-client\.(?!\*\*\*)[^\s"'&,;}\]]+/g;
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Raw text (response bodies, URLs): keeps the original formatting.
+export function maskRealtimeIds(text: string): string {
+  if (!text.includes('client_id') && !text.includes('private-client.')) return text;
+  const ids = new Set<string>();
+  let out = text.replace(CLIENT_ID_FIELD, (_, key: string, raw: string, quoted: string | undefined) => {
+    const id = quoted ?? raw;
+    // Other occurrences are replaced only for ids that cannot be part of
+    // unrelated values (a UUID, not a short number).
+    if (id.length >= 8 && /\D/.test(id)) ids.add(id);
+    return `${key}"${maskSecret(id)}"`;
+  });
+  out = out.replace(PRIVATE_CHANNEL, 'private-client.***');
+  for (const id of ids) {
+    out = out.replace(new RegExp(`(?<![\\w-])${escapeRegExp(id)}(?![\\w-])`, 'g'), maskSecret(id));
+  }
+  return out;
+}
+
+// The same masking on a parsed value (history writes, SDK values).
+export function maskRealtimeIdsDeep<T extends JsonValue>(value: T): T {
+  if (typeof value === 'string') return (value.includes('private-client.') ? maskRealtimeIds(value) : value) as T;
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => maskRealtimeIdsDeep(v)) as T;
+  const out: { [key: string]: JsonValue } = {};
+  for (const [key, field] of Object.entries(value)) {
+    out[key] =
+      key === 'client_id' && (typeof field === 'string' || typeof field === 'number')
+        ? maskSecret(String(field))
+        : maskRealtimeIdsDeep(field);
+  }
+  return out as T;
+}
+
 export function describeFormData(form: FormData): { [key: string]: JsonValue } {
   const out: { [key: string]: JsonValue } = { _type: 'multipart/form-data' };
   form.forEach((value, key) => {
@@ -178,9 +221,9 @@ export class TrafficRecorder {
     const exchange: RecordedExchange = {
       request: {
         method: (init?.method || 'GET').toUpperCase(),
-        url,
+        url: maskRealtimeIds(url),
         headers: maskHeaders(headersToRecord(init?.headers)),
-        body: describeBody(init?.body),
+        body: maskRealtimeIdsDeep(describeBody(init?.body)),
       },
     };
     this.exchanges.push(exchange);
@@ -202,9 +245,10 @@ export class TrafficRecorder {
       };
       return response;
     }
-    // Read the body once, keep it, and hand the SDK an equivalent Response.
+    // Read the body once, keep it (realtime ids masked), and hand the SDK an
+    // equivalent Response with the real body.
     const text = await response.text();
-    exchange.response = { status: response.status, ok: response.ok, headers, text };
+    exchange.response = { status: response.status, ok: response.ok, headers, text: maskRealtimeIds(text) };
 
     return new Response(NULL_BODY_STATUSES.has(response.status) ? null : text, {
       status: response.status,

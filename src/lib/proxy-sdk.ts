@@ -15,6 +15,7 @@ import {
   errorHeadersOf,
   errorMessage,
   httpStatusOf,
+  maskRealtimeIdsDeep,
   RecordedExchange,
   RecordedRequest,
   RecordedResponse,
@@ -82,7 +83,9 @@ export function outcomeFromValue(
   const outcome: CallOutcome = {
     ok: true,
     status: response?.status ?? 200,
-    rawResponse: response ? parseResponseText(response) : { _tester: { from_sdk_value: true }, value: asJson(value) },
+    rawResponse: response
+      ? parseResponseText(response)
+      : { _tester: { from_sdk_value: true }, value: maskRealtimeIdsDeep(asJson(value)) },
     rawResponseHeaders: response?.headers ?? {},
   };
   if (!isObj(value)) return outcome;
@@ -106,7 +109,9 @@ export function outcomeFromError(error: unknown, response?: RecordedResponse): C
       ok: false,
       status,
       error: bodyMessage(body) ?? errorMessage(error),
-      rawResponse: response ? parseResponseText(response) : asJson(hasBody ? body : { error: errorMessage(error) }),
+      rawResponse: response
+      ? parseResponseText(response)
+      : maskRealtimeIdsDeep(asJson(hasBody ? body : { error: errorMessage(error) })),
       rawResponseHeaders: headers,
     };
   }
