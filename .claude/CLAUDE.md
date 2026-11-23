@@ -27,7 +27,9 @@ deapi-tester/
 │   │   │   ├── result/parsed/route.ts  # Transcripts / video descriptions parsed by the SDK
 │   │   │   ├── poll/[id]/route.ts      # SSE stream for job status
 │   │   │   ├── endpoints/route.ts      # GET endpoint registry
-│   │   │   ├── history/route.ts        # CRUD job history
+│   │   │   ├── history/route.ts        # CRUD job history (PUT/PATCH: jobs written by the page in browser mode)
+│   │   │   ├── browser-credentials/route.ts # Token for the in-page SDK: browser mode + local same-origin only
+│   │   │   ├── uploads/route.ts        # Persist a browser-mode request's files (uploads/[name] serves them)
 │   │   │   ├── config/route.ts         # GET/PUT configuration
 │   │   │   ├── models/route.ts         # Proxy to deAPI /models
 │   │   │   ├── balance/route.ts        # Proxy to deAPI /balance
@@ -35,7 +37,13 @@ deapi-tester/
 │   ├── lib/
 │   │   ├── endpoint-registry.ts        # All deAPI endpoint definitions
 │   │   ├── storage.ts                  # JSON file operations
-│   │   ├── deapi-sdk.ts                # deAPI SDK (`@deapi/sdk`) client per profile + raw traffic recorder
+│   │   ├── deapi-sdk.ts                # Server-only SDK bridge: shared clients, AsyncLocalStorage recorder routing
+│   │   ├── sdk-traffic.ts              # Isomorphic: recording fetch, masking, SDK error helpers, profile -> base URL
+│   │   ├── request-engine.ts           # Isomorphic /api/proxy flow (server route AND the page in browser mode)
+│   │   ├── results-core.ts             # Isomorphic models / parsed-result cores
+│   │   ├── browser-sdk.ts              # "SDK runs on: browser": in-page SDK runtime, apiFetch() drop-in
+│   │   ├── local-request.ts            # Is a request local? (middleware, browser-credentials)
+│   │   ├── credentials-policy.ts       # Who gets the token for browser mode (self-checked)
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
@@ -91,6 +99,7 @@ deapi-tester/
 │       ├── usePromptBoost.ts           # Boost button (rewrite prompt in place)
 │       ├── usePriceCheck.ts            # Check Price
 │       ├── usePolling.ts               # SSE/polling hook
+│       ├── useSdkRuntime.ts            # Current "SDK runs on" mode (server | browser)
 │       └── useConfig.ts                # Configuration hook
 ├── data/                               # Local "database"
 │   ├── history.json                    # Job history
@@ -121,11 +130,20 @@ deapi-tester/
 - Keep components under ~300 lines; split if larger
 
 ## Architecture Rules
-- Nothing reaches deAPI or its storage except through the SDK: the browser only calls `/api/...`
-  (results via `/api/result`), server code has no bare `fetch()` outside `src/lib/deapi-sdk.ts`
-  (`node scripts/check-no-bypass.mjs`). `src/middleware.ts` serves only `POST /api/webhooks/deapi`
-  to non-localhost requests.
-- Frontend NEVER communicates directly with deAPI — always through backend proxy
+- Nothing reaches deAPI or its storage except through the SDK: in server mode the browser only calls
+  `/api/...` (results via `/api/result`), server code has no bare `fetch()` outside the SDK bridge
+  (`src/lib/deapi-sdk.ts`, `src/lib/sdk-traffic.ts`; `node scripts/check-no-bypass.mjs`).
+  `src/middleware.ts` serves only `POST /api/webhooks/deapi` to non-localhost requests.
+- "SDK runs on" (`sdkRuntime`): `server` (default) or `browser`. UI code calls deAPI-backed routes
+  with `apiFetch()` (lib/browser-sdk), which in browser mode runs the same isomorphic cores
+  (request-engine, route-core, results-core) with an in-page SDK client. Keep those cores free of
+  Node-only imports; server-only code goes in deapi-sdk.ts / the route files. The in-page client
+  records through sdk-traffic's TrafficRecorder (inspector, masking); components never build a
+  DeapiClient; only `src/lib/browser-*.ts` may pass `dangerouslyAllowBrowser`. In browser mode
+  media elements load the storage URL (`resultMediaUrl(url, runtime)`), downloads use the in-page
+  `client.download` and the server only saves the bytes. The token reaches the page only via
+  `/api/browser-credentials` (lib/credentials-policy.ts). All of it: `check-no-bypass.mjs`.
+- In server mode (default) the frontend never talks to deAPI directly — always through the backend routes
 - Proxy adds auth header, logs request/response to history
 - Job status polling via Server-Sent Events (SSE) from backend to frontend
 - Endpoint Registry defines form STRUCTURE only (field names, types, required) — NO hardcoded values

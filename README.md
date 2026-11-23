@@ -41,7 +41,7 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Language:** TypeScript (strict mode)
 - **Styling:** Tailwind CSS
 - **Storage:** Local JSON files (no database required)
-- **deAPI access:** the official TypeScript SDK ([`@deapi/sdk`](https://www.npmjs.com/package/@deapi/sdk)), server-side only
+- **deAPI access:** the official TypeScript SDK ([`@deapi/sdk`](https://www.npmjs.com/package/@deapi/sdk)), on the server by default or in the page (Settings → SDK runs on)
 
 ## Getting Started
 
@@ -142,7 +142,18 @@ All deAPI traffic goes through the official TypeScript SDK (`@deapi/sdk`). **Set
 
 In the SDK transport the tester is **SDK-first**: success, status codes, error messages, request IDs, prices, balances and job status fields come from the SDK's typed return values and typed errors; the recorded raw traffic only feeds the inspector.
 
-`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`); `node scripts/check-sdk-first.mjs` checks that the balance and job-status payloads come from the SDK even when nothing is recorded (and that API errors are never reported as local SDK rejections); `node scripts/check-no-bypass.mjs` checks that nothing reaches deAPI or its storage except through the SDK — the browser only talks to `/api/...` (results are streamed through `/api/result` with the SDK's `downloadStream`, Range requests included) and server code has no bare `fetch()` outside `src/lib/deapi-sdk.ts`.
+`node scripts/check-sdk-dispatch.mjs` checks that every registry endpoint is mapped to an SDK method (`src/lib/sdk-dispatch.ts`); `node scripts/check-sdk-first.mjs` checks that the balance and job-status payloads come from the SDK even when nothing is recorded (and that API errors are never reported as local SDK rejections); `node scripts/check-no-bypass.mjs` checks that nothing reaches deAPI or its storage except through the SDK — the browser only talks to `/api/...` (results are streamed through `/api/result` with the SDK's `downloadStream`, Range requests included) and server code has no bare `fetch()` outside the SDK bridge (`src/lib/deapi-sdk.ts`, `src/lib/sdk-traffic.ts`). For browser mode it also checks that only the in-page runtime builds an SDK client (recording its traffic), that the code the page runs has no server-only imports, and runs the `/api/browser-credentials` policy against every case (server mode, non-local / tunnelled / cross-site requests). `check-sdk-first.mjs` also runs the request flow both ways (server and in-page recorder) and requires identical answers, history rows and masking.
+
+### Where the SDK runs: server vs browser
+
+**Settings → SDK runs on** picks where `@deapi/sdk` itself runs:
+
+- **Server** (default): the tester's Next.js server runs the SDK. The browser only talks to the tester's `/api/...` routes and never sees the API token; results are streamed to the page through `/api/result` (the SDK's `downloadStream`).
+- **Browser**: the SDK runs **in the page** (`new DeapiClient({ apiKey, dangerouslyAllowBrowser: true })`, the SDK's bring-your-own-key mode) and calls deAPI, its realtime socket and the result storage **directly** (CORS is open for them). Every endpoint goes through the same typed SDK methods (or `client.http.request` with the Raw transport), job status polling uses `client.jobs.status`, realtime runs `client.realtime()` in the page, **Download** uses `client.download` and the server only saves the bytes to `output/`, and result images / videos / audio load straight from the storage URL. History rows, the inspector (token shown as `Bearer ***`, `webhook_secret` masked), prices, SDK info and error classification are the same as in server mode; such jobs carry an **SDK in browser** badge.
+
+> **Security:** in browser mode the page fetches the active profile's API token from `/api/browser-credentials` and keeps it in memory. Anyone with DevTools on that page — or any script running in it — can read the key. That is acceptable only for a local tool with your own key: the route answers only in browser mode, only to requests from `localhost` / `127.0.0.1` / `[::1]` (the middleware blocks everything else) that are not cross-site (`Sec-Fetch-Site` / `Origin`), with `Cache-Control: no-store`, and the key is never written to browser storage. Never expose the tester publicly in browser mode.
+
+What always stays on the server: receiving webhooks (needs a server), the profile **Test connection** in Settings, history / settings / uploads storage, and saving results to `output/`.
 
 ### Webhooks
 
@@ -190,11 +201,12 @@ deapi-tester/
 │   │   │   ├── jobs/[id]/        # One-shot job status fetch + persist (poll fallback)
 │   │   │   ├── endpoints/        # GET endpoint registry
 │   │   │   ├── history/          # Job history CRUD
+│   │   │   ├── browser-credentials/ # Token for the in-page SDK (browser mode, local only)
 │   │   │   ├── config/           # Configuration management
 │   │   │   ├── models/           # Proxy to deAPI /models
 │   │   │   ├── balance/          # Proxy to deAPI /balance
 │   │   │   ├── files/            # List/serve files from output dir
-│   │   │   ├── uploads/[name]/   # Serve persisted uploaded files
+│   │   │   ├── uploads/          # Persist (POST) and serve ([name]) uploaded files
 │   │   │   ├── result/           # Fetch text/JSON results server-side
 │   │   │   │   └── parsed/       # Transcripts / video descriptions, parsed by the SDK
 │   │   │   ├── webhooks/         # List received webhooks; deapi/ receives + verifies them

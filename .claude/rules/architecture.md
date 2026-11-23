@@ -1,9 +1,14 @@
 # Architecture Rules
 
 ## Proxy Pattern
-Frontend NEVER connects directly to deAPI.
+Frontend NEVER connects directly to deAPI in server mode (the default).
 All requests go through Next.js API routes in src/app/api/.
 API route adds Authorization header and logs to history.
+
+Exception: Settings → "SDK runs on: Browser". UI code calls the deAPI-backed routes with
+`apiFetch()` (src/lib/browser-sdk.ts), which then runs the same isomorphic cores
+(request-engine, route-core, results-core) with an in-page SDK client and still persists through
+the tester's API (history, uploads, download). Never call deAPI from a component directly.
 
 ## Endpoint Registry & Dynamic Models
 Endpoint Registry (src/lib/endpoint-registry.ts) defines form STRUCTURE only:
