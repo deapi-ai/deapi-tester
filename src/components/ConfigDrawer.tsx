@@ -8,6 +8,7 @@ import { useSettings } from './SettingsContext';
 import { useJobSocket } from './JobSocketContext';
 import { SdkSettings } from './SdkSettings';
 import { WebhookEventsList } from './WebhookEventsList';
+import { RealtimeDiscovery } from './RealtimeDiscovery';
 import { ApiTransport, SdkRuntime } from '@/lib/types';
 import { refreshSdkRuntime } from '@/lib/browser-sdk';
 
@@ -559,23 +560,32 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                             <span className="text-[11px] text-[var(--text-secondary)]">Enabled</span>
                           </label>
                         </div>
+                        {editForm.wsEnabled && (
+                          <RealtimeDiscovery
+                            profileId={profile.id}
+                            overrides={{
+                              clientId: !!editForm.wsClientId.trim(),
+                              appKey: !!editForm.wsKey.trim(),
+                              host: !!editForm.wsHost.trim(),
+                              authUrl: !!editForm.wsAuthUrl.trim(),
+                            }}
+                          />
+                        )}
+                        <span className="block text-[10px] text-[var(--muted)]">Overrides (optional)</span>
                         <input
                           type="text"
                           value={editForm.wsClientId}
                           onChange={e => setEditForm({ ...editForm, wsClientId: e.target.value })}
                           className="w-full rounded px-2 py-1.5 text-sm font-mono"
-                          placeholder="Client ID (private-client.{id}, from dashboard)"
+                          placeholder="Client ID (blank = discovered)"
                         />
-                        <p className="text-[10px] text-[var(--text-faint)] -mt-1">
-                          Required to enable WebSocket. Without it the app falls back to polling.
-                        </p>
                         <div className="flex gap-2">
                           <input
                             type="text"
                             value={editForm.wsKey}
                             onChange={e => setEditForm({ ...editForm, wsKey: e.target.value })}
                             className="flex-1 rounded px-2 py-1.5 text-xs font-mono"
-                            placeholder="App key"
+                            placeholder="App key (blank = discovered)"
                           />
                           <input
                             type="text"
@@ -591,7 +601,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                             value={editForm.wsHost}
                             onChange={e => setEditForm({ ...editForm, wsHost: e.target.value })}
                             className="flex-1 rounded px-2 py-1.5 text-xs font-mono"
-                            placeholder="WS host (e.g. soketi.deapi.ai)"
+                            placeholder="WS host (blank = discovered; port / TLS apply with it)"
                           />
                           <input
                             type="number"
@@ -615,7 +625,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                           value={editForm.wsAuthUrl}
                           onChange={e => setEditForm({ ...editForm, wsAuthUrl: e.target.value })}
                           className="w-full rounded px-2 py-1.5 text-xs font-mono"
-                          placeholder="Auth URL (blank = derive {origin}/broadcasting/auth)"
+                          placeholder="Auth URL (blank = discovered auth endpoint)"
                         />
                       </div>
 

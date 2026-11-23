@@ -364,4 +364,63 @@ await check('engine: an API error keeps its status and is not local', async () =
   assert.equal(jobs[0].status, 'failed');
 });
 
+// ── Realtime: the SDK discovers, the profile only overrides ──
+// A profile without WebSocket fields is NOT disabled: client.realtime() gets no
+// client id and no options, and the SDK discovers everything (GET /websocket).
+// Only the values a profile sets are passed, and wsEnabled: false turns it off.
+const { realtimeSettingsOf, realtimeArgsOf } = await import(pathToFileURL('src/lib/realtime-config.ts').href);
+const { websocketConfigCore } = await import(pathToFileURL('src/lib/websocket-discovery.ts').href);
+const argsFor = (profile) => {
+  const resolved = realtimeSettingsOf({ apiUrl: 'https://api.example.com/api/v2', ...profile });
+  return 'disabled' in resolved ? resolved : realtimeArgsOf(resolved.settings);
+};
+
+await check('realtime: a profile without WebSocket fields uses discovery', async () => {
+  for (const profile of [{}, { wsEnabled: true, wsClientId: '', wsKey: '', wsHost: '', wsAuthUrl: '', wsPort: 443, wsForceTLS: true }]) {
+    const args = argsFor(profile);
+    assert.ok(!('disabled' in args), 'not disabled');
+    assert.equal(args.clientId, undefined);
+    assert.deepEqual(args.options, {});
+  }
+});
+
+await check('realtime: only the overrides a profile sets are passed', async () => {
+  assert.deepEqual(argsFor({ wsClientId: ' 42 ' }), { clientId: '42', options: {} });
+  assert.deepEqual(argsFor({ wsKey: 'app-key' }), { clientId: undefined, options: { appKey: 'app-key' } });
+  assert.deepEqual(argsFor({ wsHost: 'ws.example.com', wsPort: 6001, wsForceTLS: false }).options, { wsUrl: 'ws://ws.example.com:6001' });
+  assert.deepEqual(argsFor({ wsAuthUrl: 'https://example.com/auth' }).options, { authUrl: 'https://example.com/auth' });
+  // A profile URL without /api/v2 keeps its auth path at the API origin.
+  const legacy = realtimeSettingsOf({ apiUrl: 'https://legacy.example.com' });
+  assert.deepEqual(realtimeArgsOf(legacy.settings).options, { authUrl: 'https://legacy.example.com/broadcasting/auth' });
+});
+
+await check('realtime: wsEnabled false disables', async () => {
+  assert.ok('disabled' in argsFor({ wsEnabled: false, wsClientId: '42' }));
+});
+
+await check('websocket-config: discovered settings with the Client ID masked', async () => {
+  const id = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
+  API['/api/v2/websocket'] = () =>
+    json(200, {
+      data: {
+        client_id: id,
+        channel: `private-client.${id}`,
+        event: 'request.status.updated',
+        auth_endpoint: 'https://example.com/broadcasting/auth',
+        connection: { protocol: 'pusher', key: 'app-key', host: 'ws.example.com', port: 443, tls: true },
+      },
+    });
+  const r = await websocketConfigCore(session({ record: true }));
+  assert.equal(r.status, 200);
+  const d = r.body.discovered;
+  assert.equal(d.clientId, `***${id.slice(-4)}`);
+  assert.equal(d.channel, 'private-client.{client_id}');
+  assert.equal(d.url, 'wss://ws.example.com');
+  assert.equal(d.appKey, 'app-key');
+  assert.ok(!JSON.stringify(r.body).includes(id), 'Client ID in clear');
+  delete API['/api/v2/websocket'];
+  const missing = await websocketConfigCore(session({ record: true }));
+  assert.equal(missing.status, 404); // an API error keeps its status
+});
+
 console.log(`\ncheck-sdk-first: ${checks} checks passed.`);

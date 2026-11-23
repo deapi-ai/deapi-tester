@@ -46,6 +46,18 @@ export function browserCredentialsAnswer(headers: Headers, config: AppConfigFull
   if (!profile) {
     return { status: 404, body: { error: 'No profile configured' }, headers: NO_STORE };
   }
+  // Realtime: only the WebSocket overrides the profile actually sets (the SDK
+  // discovers the rest from GET /websocket), so a profile without a Client ID
+  // sends none to the page.
+  const realtime: Record<string, unknown> = { wsEnabled: profile.wsEnabled };
+  for (const key of ['wsClientId', 'wsKey', 'wsHost', 'wsAuthUrl'] as const) {
+    const value = profile[key]?.trim();
+    if (value) realtime[key] = value;
+  }
+  if (realtime.wsHost) {
+    realtime.wsPort = profile.wsPort;
+    realtime.wsForceTLS = profile.wsForceTLS;
+  }
   return {
     status: 200,
     body: {
@@ -53,13 +65,7 @@ export function browserCredentialsAnswer(headers: Headers, config: AppConfigFull
       profileId: profile.id,
       apiUrl: profile.apiUrl,
       apiToken: profile.apiToken,
-      wsEnabled: profile.wsEnabled,
-      wsClientId: profile.wsClientId,
-      wsKey: profile.wsKey,
-      wsHost: profile.wsHost,
-      wsPort: profile.wsPort,
-      wsForceTLS: profile.wsForceTLS,
-      wsAuthUrl: profile.wsAuthUrl,
+      ...realtime,
       apiTransport: config.apiTransport === 'raw' ? 'raw' : 'sdk',
       sdkFillModelDefaults: config.sdkFillModelDefaults !== false,
     },

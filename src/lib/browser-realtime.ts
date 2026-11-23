@@ -9,8 +9,10 @@
 // The credentials come from /api/browser-credentials and live only in this
 // closure (memory) — never in React state, storage or logs.
 import type { JobStatusEvent, Realtime, RealtimeStateChange } from '@deapi/sdk';
+import { resolveSdkBase, TrafficRecorder } from './sdk-traffic';
 import {
   errorFields,
+  realtimeArgsOf,
   realtimeSettingsOf,
   scrubSecrets,
   type RealtimeProfileFields,
@@ -105,19 +107,24 @@ export function startBrowserRealtime(
     try {
       const { DeapiClient } = await import('@deapi/sdk');
       if (stopped) return;
+      // Same base URL rules as every other client (a profile URL without
+      // /api/v2 is mapped back), without recording: this client lives as long
+      // as the session.
+      const { baseUrl, rewriteUrl } = resolveSdkBase(creds.apiUrl);
       const client = new DeapiClient({
         apiKey: creds.apiToken,
-        baseUrl: settings.baseUrl,
+        baseUrl,
+        fetch: new TrafficRecorder(rewriteUrl, false).fetch,
         dangerouslyAllowBrowser: true,
         fillModelDefaults: false,
         logger: {
           warn: (message: string) => console.warn(`[deapi-tester] ${scrubSecrets(message, secrets)}`),
         },
       });
-      session = client.realtime(settings.clientId, {
-        wsUrl: settings.wsUrl,
-        appKey: settings.appKey,
-        authUrl: settings.authUrl,
+      // Only the profile's overrides; the SDK discovers the rest (GET /websocket).
+      const { clientId, options } = realtimeArgsOf(settings);
+      session = client.realtime(clientId, {
+        ...options,
         onStateChange: (change) => onSdkState(session!, change),
       });
       rt = session;

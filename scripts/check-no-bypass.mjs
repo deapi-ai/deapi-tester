@@ -276,6 +276,18 @@ for (const [why, h] of [
     assert.equal(a.body.webhookSecret, undefined);
   });
 }
+rule('credentials: only the WebSocket overrides a profile sets reach the page', () => {
+  const cfg = config('browser');
+  cfg.profiles = [{ ...cfg.profiles[0], wsClientId: '', wsKey: '', wsHost: '', wsAuthUrl: '', wsPort: 443, wsForceTLS: true, wsEnabled: true }];
+  const a = browserCredentialsAnswer(headers(LOCAL), cfg);
+  assert.equal(a.status, 200);
+  for (const key of ['wsClientId', 'wsKey', 'wsHost', 'wsAuthUrl', 'wsPort', 'wsForceTLS']) {
+    assert.ok(!(key in a.body), `${key} sent although the profile does not set it (the SDK discovers it)`);
+  }
+  assert.equal(a.body.wsEnabled, true);
+  const withId = browserCredentialsAnswer(headers(LOCAL), config('browser'));
+  assert.equal(withId.body.wsClientId, CLIENT_ID); // an explicit override still reaches the in-page session
+});
 rule('middleware locality', () => {
   assert.equal(isLocalRequest(headers(LOCAL)), true);
   assert.equal(isLocalRequest(headers({ host: 'tester.example.com' })), false);

@@ -10,53 +10,19 @@ function generateProfileId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
-// Known WebSocket (Pusher/soketi) preset, matched against the profile's apiUrl
-// host. Lets a production profile auto-fill its WS connection so the user only
-// needs to add the dashboard clientId. Any other environment is configured by
-// typing its WS key/host into the profile's WebSocket section.
-interface WsPreset {
-  match: (host: string) => boolean;
-  ws: Pick<ConfigProfile, 'wsKey' | 'wsHost' | 'wsPort' | 'wsForceTLS' | 'wsCluster'>;
-}
-
-const WS_PRESETS: WsPreset[] = [
-  {
-    // Production (api.deapi.ai)
-    match: (host) => host.includes('deapi.ai'),
-    ws: { wsKey: 'depin-api-prod-key', wsHost: 'soketi.deapi.ai', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
-];
-
-// Resolve the broadcasting/auth URL for a profile. Explicit wsAuthUrl wins;
-// otherwise derive from the apiUrl origin (auth lives at the ROOT, not /api/v2).
-export function resolveWsAuthUrl(profile: ConfigProfile): string {
-  if (profile.wsAuthUrl && profile.wsAuthUrl.trim()) return profile.wsAuthUrl.trim();
-  try {
-    return `${new URL(profile.apiUrl).origin}/broadcasting/auth`;
-  } catch {
-    return '';
-  }
-}
-
-// Fill in missing WebSocket fields from the matching environment preset so a
-// profile works out of the box. Never overwrites values the user has set.
+// Backfill the WebSocket fields with "not set". They are optional overrides:
+// the SDK discovers the realtime settings from GET /websocket, and only the
+// values a profile sets win over discovery (lib/realtime-config.ts). Port / TLS
+// only apply together with a host.
 function normalizeProfile(profile: ConfigProfile): ConfigProfile {
-  let host = '';
-  try {
-    host = new URL(profile.apiUrl).host;
-  } catch {
-    host = '';
-  }
-  const preset = host ? WS_PRESETS.find((p) => p.match(host))?.ws : undefined;
-
   return {
     ...profile,
     wsEnabled: profile.wsEnabled ?? true,
-    wsKey: profile.wsKey ?? preset?.wsKey ?? '',
-    wsHost: profile.wsHost ?? preset?.wsHost ?? '',
-    wsPort: profile.wsPort ?? preset?.wsPort ?? 443,
-    wsForceTLS: profile.wsForceTLS ?? preset?.wsForceTLS ?? true,
-    wsCluster: profile.wsCluster ?? preset?.wsCluster ?? 'mt1',
+    wsKey: profile.wsKey ?? '',
+    wsHost: profile.wsHost ?? '',
+    wsPort: profile.wsPort ?? 443,
+    wsForceTLS: profile.wsForceTLS ?? true,
+    wsCluster: profile.wsCluster ?? 'mt1',
     wsClientId: profile.wsClientId ?? '',
     wsAuthUrl: profile.wsAuthUrl ?? '',
   };
@@ -137,7 +103,7 @@ export function loadFullConfig(): AppConfigFull {
       }
     }
 
-    // Backfill WebSocket defaults (presets) for every profile.
+    // Backfill the (optional) WebSocket override fields for every profile.
     config.profiles = config.profiles.map(normalizeProfile);
 
     // Environment variables override active profile settings

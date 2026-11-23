@@ -1,7 +1,12 @@
 // Realtime connection settings derived from a profile's fields. Pure functions
 // with no Node imports, shared by the server hub (lib/realtime-hub.ts) and the
-// browser-side SDK session (components/JobSocketContext.tsx), so both runtimes
-// connect exactly the same way.
+// in-page SDK session (lib/browser-realtime.ts), so both runtimes connect
+// exactly the same way.
+//
+// The SDK discovers everything it needs from GET /websocket (client id,
+// channel, WebSocket server, app key, auth endpoint), so realtime works with
+// just the API key. The profile's WebSocket fields are optional OVERRIDES: only
+// the values a profile actually sets are passed, and they win over discovery.
 
 // The profile fields realtime needs (a subset of ConfigProfile).
 export interface RealtimeProfileFields {
@@ -17,10 +22,24 @@ export interface RealtimeProfileFields {
 
 export interface RealtimeConnectionSettings {
   baseUrl: string; // SDK baseUrl (API origin, without /api/v2)
-  clientId: string;
-  wsUrl: string;
-  appKey: string;
-  authUrl?: string; // undefined = the SDK's default (<baseUrl>/broadcasting/auth)
+  // Overrides; each one left undefined is discovered by the SDK (GET /websocket).
+  clientId?: string;
+  wsUrl?: string; // from wsHost (+ wsPort / wsForceTLS)
+  appKey?: string;
+  authUrl?: string; // explicit wsAuthUrl, or <origin>/broadcasting/auth for a profile URL without /api/v2
+}
+
+// What to pass to client.realtime(clientId, options): only the overrides that
+// are set (an absent key lets the SDK discover the value).
+export function realtimeArgsOf(settings: RealtimeConnectionSettings): {
+  clientId: string | undefined;
+  options: { wsUrl?: string; appKey?: string; authUrl?: string };
+} {
+  const options: { wsUrl?: string; appKey?: string; authUrl?: string } = {};
+  if (settings.wsUrl) options.wsUrl = settings.wsUrl;
+  if (settings.appKey) options.appKey = settings.appKey;
+  if (settings.authUrl) options.authUrl = settings.authUrl;
+  return { clientId: settings.clientId || undefined, options };
 }
 
 const API_PREFIX_RE = /\/api\/v2\/*$/i;
@@ -45,8 +64,8 @@ export function wsUrlOf(profile: RealtimeProfileFields): string {
 
 // Channel authorization URL to hand the SDK:
 // - the profile's explicit wsAuthUrl when set;
-// - nothing for a standard ".../api/v2" profile, so the SDK derives
-//   <API origin>/broadcasting/auth itself (the path the tester tests);
+// - nothing for a standard ".../api/v2" profile, so the SDK uses the discovered
+//   auth_endpoint (else derives <API origin>/broadcasting/auth itself);
 // - <apiUrl origin>/broadcasting/auth for a profile URL WITHOUT the prefix: the
 //   SDK baseUrl is then the full URL and its default would be wrong.
 export function authUrlOf(profile: RealtimeProfileFields): string | undefined {
@@ -60,27 +79,21 @@ export function authUrlOf(profile: RealtimeProfileFields): string | undefined {
   }
 }
 
-// Connection settings, or the reason realtime is off for this profile. Token
-// presence is checked by the caller (it is not part of these fields).
+// Connection settings, or the reason realtime is off for this profile (only
+// wsEnabled: false turns it off). Token presence is checked by the caller.
 export function realtimeSettingsOf(
   profile: RealtimeProfileFields
 ): { settings: RealtimeConnectionSettings } | { disabled: string } {
   if (profile.wsEnabled === false) return { disabled: 'WebSocket disabled for this profile' };
+  const settings: RealtimeConnectionSettings = { baseUrl: sdkBaseUrlOf(profile.apiUrl) };
   const clientId = (profile.wsClientId ?? '').trim();
-  if (!clientId) return { disabled: 'No Client ID configured for this profile' };
+  if (clientId) settings.clientId = clientId;
   const appKey = (profile.wsKey ?? '').trim();
-  if (!appKey || !(profile.wsHost ?? '').trim()) {
-    return { disabled: 'WebSocket key/host not configured for this profile' };
-  }
-  return {
-    settings: {
-      baseUrl: sdkBaseUrlOf(profile.apiUrl),
-      clientId,
-      wsUrl: wsUrlOf(profile),
-      appKey,
-      authUrl: authUrlOf(profile),
-    },
-  };
+  if (appKey) settings.appKey = appKey;
+  if ((profile.wsHost ?? '').trim()) settings.wsUrl = wsUrlOf(profile);
+  const authUrl = authUrlOf(profile);
+  if (authUrl) settings.authUrl = authUrl;
+  return { settings };
 }
 
 function escapeRegExp(text: string): string {

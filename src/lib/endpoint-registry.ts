@@ -1393,6 +1393,19 @@ const REGISTRY: EndpointDefinition[] = [
   },
 
   {
+    id: 'websocket-config',
+    name: 'WebSocket Config',
+    group: 'utility',
+    method: 'GET',
+    path: '/websocket',
+    description: 'Realtime connection settings of this key (client id, channel, WebSocket server, auth endpoint)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
     id: 'request-status',
     name: 'Get Job Result',
     group: 'utility',

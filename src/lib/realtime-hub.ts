@@ -3,9 +3,12 @@
 // streams, one per open browser tab).
 //
 // - The session is built from `createDeapiClient(profile)` +
-//   `client.realtime(clientId, { wsUrl, appKey, authUrl, onStateChange })`, so the
-//   tester exercises the SDK's own WebSocket code (handshake, channel auth,
-//   keepalive, reconnects) and relays the SDK's own connection states.
+//   `client.realtime(clientId?, { ...overrides, onStateChange })`: the SDK
+//   discovers the client id, WebSocket server, app key and auth endpoint from
+//   GET /websocket, and only the values the profile sets are passed as
+//   overrides. So the tester exercises the SDK's own discovery and WebSocket
+//   code (handshake, channel auth, keepalive, reconnects) and relays the SDK's
+//   own connection states.
 // - It lives on `globalThis` so Next dev HMR re-evaluating this module does not
 //   open a second socket.
 // - It is closed when the last subscriber leaves (after a grace period, so a page
@@ -21,8 +24,10 @@ import { loadFullConfig } from './config';
 import { createDeapiClient } from './deapi-sdk';
 import {
   errorFields as errorFieldsFor,
+  realtimeArgsOf,
   realtimeSettingsOf,
   type ErrorFields,
+  type RealtimeConnectionSettings,
   type RealtimeState,
 } from './realtime-config';
 import { ConfigProfile } from './types';
@@ -48,10 +53,7 @@ interface SessionSpec {
   profileId: string;
   apiUrl: string;
   apiToken: string;
-  clientId: string;
-  wsUrl: string;
-  appKey: string;
-  authUrl?: string; // undefined = the SDK's default (<API origin>/broadcasting/auth)
+  settings: RealtimeConnectionSettings; // overrides; the rest is discovered by the SDK
 }
 
 interface Session {
@@ -80,17 +82,15 @@ function specFor(profile: ConfigProfile): SpecResult {
   const resolved = realtimeSettingsOf(profile);
   if ('disabled' in resolved) return { disabled: resolved.disabled, profileId };
   if (!profile.apiToken?.trim()) return { disabled: 'API token not configured', profileId };
-  const { clientId, wsUrl, appKey, authUrl } = resolved.settings;
+  const settings = resolved.settings;
   const key = createHash('sha256')
-    .update(JSON.stringify([profileId, profile.apiUrl, profile.apiToken, clientId, wsUrl, appKey, authUrl ?? '']))
+    .update(JSON.stringify([profileId, profile.apiUrl, profile.apiToken, settings]))
     .digest('hex');
-  return {
-    spec: { key, profileId, apiUrl: profile.apiUrl, apiToken: profile.apiToken, clientId, wsUrl, appKey, authUrl },
-  };
+  return { spec: { key, profileId, apiUrl: profile.apiUrl, apiToken: profile.apiToken, settings } };
 }
 
 function errorFields(error: unknown, spec: SessionSpec): ErrorFields {
-  return errorFieldsFor(error, { token: spec.apiToken, clientId: spec.clientId });
+  return errorFieldsFor(error, { token: spec.apiToken, clientId: spec.settings.clientId });
 }
 
 class RealtimeHub {
@@ -225,10 +225,9 @@ class RealtimeHub {
       // record: false - this client lives as long as the session and re-authorizes
       // the channel on every reconnect; nothing reads its traffic log.
       const { client } = createDeapiClient({ apiUrl: spec.apiUrl, apiToken: spec.apiToken, record: false });
-      const rt = client.realtime(spec.clientId, {
-        wsUrl: spec.wsUrl,
-        appKey: spec.appKey,
-        authUrl: spec.authUrl,
+      const { clientId, options } = realtimeArgsOf(spec.settings);
+      const rt = client.realtime(clientId, {
+        ...options,
         onStateChange: (change) => this.onSdkState(session, change),
       });
       session.rt = rt;

@@ -26,7 +26,7 @@ export function WsIndicator() {
   const title = (() => {
     if (!isEnabled) {
       const reason = realtime?.message ? `${realtime.message}. ` : '';
-      return `${reason}Using polling only. Add a Client ID in Settings to enable realtime updates.`;
+      return `${reason}Using polling only. Enable WebSocket for the profile in Settings (the SDK discovers the connection settings from the API key).`;
     }
     if (connectionState === 'unavailable') {
       return 'Lost the /api/events stream to the tester server; polling is active until it comes back.';

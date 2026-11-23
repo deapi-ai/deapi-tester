@@ -19,6 +19,7 @@ import { JobStore, proxyInputFromFormData, proxyInputFromJson, runProxyRequest }
 import { balanceCore, jobStatusCore } from './route-core';
 import { jobResultFrom, modelsCore, parsedResultCore } from './results-core';
 import { ApiTransport, Job, JsonValue, SdkRuntime, UploadedFile } from './types';
+import { websocketConfigCore } from './websocket-discovery';
 
 // Browser-mode answer of /api/browser-credentials (fields this module uses;
 // the realtime provider reads the WebSocket ones).
@@ -321,7 +322,8 @@ type Route =
   | { kind: 'models' }
   | { kind: 'jobs'; requestId: string }
   | { kind: 'parsed' }
-  | { kind: 'download' };
+  | { kind: 'download' }
+  | { kind: 'websocket-config' };
 
 function routeOf(path: string, method: string): Route | null {
   const url = new URL(path, 'http://local');
@@ -331,6 +333,7 @@ function routeOf(path: string, method: string): Route | null {
   if (p === '/api/models' && method === 'GET') return { kind: 'models' };
   if (p === '/api/result/parsed' && method === 'GET') return { kind: 'parsed' };
   if (p === '/api/download' && method === 'POST') return { kind: 'download' };
+  if (p === '/api/websocket-config' && method === 'GET') return { kind: 'websocket-config' };
   const jobs = /^\/api\/jobs\/([^/]+)$/.exec(p);
   if (jobs && method === 'GET') return { kind: 'jobs', requestId: decodeURIComponent(jobs[1]) };
   return null;
@@ -359,6 +362,16 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         return await jobsHandler(creds, route.requestId);
       case 'parsed':
         return await parsedHandler(creds, url);
+      case 'websocket-config': {
+        // The in-page client knows the active profile only; another profile's
+        // discovery is answered by the server route (its SDK).
+        const profileId = url.searchParams.get('profileId');
+        if (profileId && profileId !== creds.profileId) return fetch(path, init); // no-bypass: allow tester route
+        const missing = noToken(creds);
+        if (missing) return missing;
+        const out = await websocketConfigCore(browserSession(creds, false));
+        return respond(out.body, out.status);
+      }
       case 'download':
         return await downloadHandler(creds, init);
     }

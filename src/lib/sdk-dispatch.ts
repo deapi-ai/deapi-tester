@@ -299,6 +299,7 @@ export const SDK_DISPATCH: Record<string, EndpointBindings> = {
     submit: bind('client.models.list', (c, x) => c.models.list(as<ModelListParams>(x.p), x.opts)),
   },
   balance: { submit: bind('client.balance', (c) => c.balance()) },
+  'websocket-config': { submit: bind('client.websocketConfig', (c, x) => c.websocketConfig(x.opts)) },
   'request-status': {
     submit: bind('client.jobs.status', (c, x) => c.jobs.status(x.path('request_id'))),
   },
