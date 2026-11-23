@@ -18,7 +18,6 @@ import { JobVideoDescription } from '@/components/jobs/JobVideoDescription';
 import { JobPromptBoost } from '@/components/jobs/JobPromptBoost';
 import { JobSdkInfo } from '@/components/jobs/JobSdkInfo';
 import { resultMediaUrl } from '@/lib/result-url';
-import { useSdkRuntime } from '@/hooks/useSdkRuntime';
 
 interface PollUpdate {
   timestamp: number;
@@ -74,7 +73,6 @@ export function JobRow({
   onDuplicate,
 }: JobRowProps) {
   const { showResponseHeaders } = useSettings();
-  const sdkRuntime = useSdkRuntime();
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [copiedRequestId, setCopiedRequestId] = useState(false);
   const [showPromptBoost, setShowPromptBoost] = useState(false);
@@ -363,15 +361,15 @@ export function JobRow({
             >
               {resultType === 'image' ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={resultMediaUrl(resultUrl, sdkRuntime)} alt="" className="w-full h-full object-cover" />
+                <img src={resultMediaUrl(resultUrl)} alt="" className="w-full h-full object-cover" />
               ) : (
-                <video src={resultMediaUrl(resultUrl, sdkRuntime)} className="w-full h-full object-cover" muted />
+                <video src={resultMediaUrl(resultUrl)} className="w-full h-full object-cover" muted />
               )}
             </div>
           )}
 
           {resultUrl && resultType === 'audio' && (
-            <audio src={resultMediaUrl(resultUrl, sdkRuntime)} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
+            <audio src={resultMediaUrl(resultUrl)} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
           )}
 
           {activeJob?.isPolling && !resultUrl && (resultType === 'image' || resultType === 'video' || resultType === 'audio') &&

@@ -100,7 +100,6 @@ deapi-tester/
 │       ├── usePromptBoost.ts           # Boost button (rewrite prompt in place)
 │       ├── usePriceCheck.ts            # Check Price
 │       ├── usePolling.ts               # SSE/polling hook
-│       ├── useSdkRuntime.ts            # Current "SDK runs on" mode (server | browser)
 │       └── useConfig.ts                # Configuration hook
 ├── data/                               # Local "database"
 │   ├── history.json                    # Job history
@@ -142,9 +141,10 @@ deapi-tester/
   (request-engine, route-core, results-core) with an in-page SDK client. Keep those cores free of
   Node-only imports; server-only code goes in deapi-sdk.ts / the route files. The in-page client
   records through sdk-traffic's TrafficRecorder (inspector, masking); components never build a
-  DeapiClient; only `src/lib/browser-*.ts` may pass `dangerouslyAllowBrowser`. In browser mode
-  media elements load the storage URL (`resultMediaUrl(url, runtime)`), downloads use the in-page
-  `client.download` and the server only saves the bytes. The token reaches the page only via
+  DeapiClient; only `src/lib/browser-*.ts` may pass `dangerouslyAllowBrowser`. Media elements and
+  result links always use `resultMediaUrl()` -> `/api/result` (server SDK `downloadStream`), in
+  both modes; in browser mode Download uses the in-page `client.download` and the server only
+  saves the bytes. The token reaches the page only via
   `/api/browser-credentials` (lib/credentials-policy.ts). All of it: `check-no-bypass.mjs`.
 - In server mode (default) the frontend never talks to deAPI directly — always through the backend routes
 - Proxy adds auth header, logs request/response to history

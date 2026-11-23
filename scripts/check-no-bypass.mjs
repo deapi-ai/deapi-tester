@@ -19,8 +19,8 @@
 //     client records through sdk-traffic (`fetch: recorder.fetch`);
 //   - the code the page runs (browser-*.ts and every src/lib module it imports)
 //     has no bare fetch() outside sdk-traffic and no server-only import;
-//   - resultMediaUrl() returns the storage URL for media elements only in browser
-//     mode (the SDK's documented browser use), /api/result otherwise;
+//   - media elements and result links use resultMediaUrl() -> /api/result (the
+//     SDK's downloadStream on the server) in BOTH modes, never the storage URL;
 //   - /api/browser-credentials hands out the token only in browser mode, to a
 //     local same-origin request, never cached (lib/credentials-policy.ts, run
 //     below against every case).
@@ -55,7 +55,7 @@ function safeTarget(expr) {
     /^['"`]#/.test(e) || // in-page anchor
     /^['"`](data|blob):/.test(e) ||
     /^`data:/.test(e) ||
-    /^resultMediaUrl\(/.test(e) // -> /api/result (SDK downloadStream); storage URL in browser mode
+    /^resultMediaUrl\(/.test(e) // -> /api/result (SDK downloadStream), in both modes
   );
 }
 
@@ -200,11 +200,12 @@ const rule = (name, fn) => {
 };
 
 const storage = 'https://storage.example.com/results/a.png?sig=x';
-rule('resultMediaUrl (server mode)', () => {
-  assert.equal(resultMediaUrl(storage), `/api/result?url=${encodeURIComponent(storage)}`);
-  assert.equal(resultMediaUrl(storage, 'server'), `/api/result?url=${encodeURIComponent(storage)}`);
+// Media always goes through the SDK on the server: one form, whatever the mode.
+rule('resultMediaUrl is /api/result in every mode', () => {
+  const routed = `/api/result?url=${encodeURIComponent(storage)}`;
+  assert.equal(resultMediaUrl.length, 1, 'resultMediaUrl takes the URL only (no per-mode variant)');
+  for (const extra of [undefined, 'server', 'browser']) assert.equal(resultMediaUrl(storage, extra), routed);
 });
-rule('resultMediaUrl (browser mode)', () => assert.equal(resultMediaUrl(storage, 'browser'), storage));
 
 const SECRET = 'not-a-real-token-value';
 const CLIENT_ID = 'client-id-placeholder';

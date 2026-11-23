@@ -53,7 +53,7 @@ export function SdkSettings({ apiTransport, sdkFillModelDefaults, sdkRuntime, on
         <p className="text-[11px] text-[var(--text-faint)]">
           {sdkRuntime === 'server'
             ? 'The tester’s Next.js server runs @deapi/sdk; the API token never reaches the page.'
-            : '@deapi/sdk runs in this page (dangerouslyAllowBrowser) and calls deAPI, its realtime socket and the result storage directly. The page fetches the active profile’s token from /api/browser-credentials (local requests only) and keeps it in memory — anyone with DevTools on this machine can see it. History, inspector and errors look the same; jobs show an “SDK in browser” badge.'}
+            : '@deapi/sdk runs in this page (dangerouslyAllowBrowser) and calls deAPI and its realtime socket directly (Download uses the in-page client.download; previews still stream through /api/result). The page fetches the active profile’s token from /api/browser-credentials (local requests only) and keeps it in memory — anyone with DevTools on this machine can see it. History, inspector and errors look the same; jobs show an “SDK in browser” badge.'}
         </p>
       </div>
 
