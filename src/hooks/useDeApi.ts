@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { EndpointDefinition, JsonValue } from '@/lib/types';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface RequestState {
   isLoading: boolean;
@@ -50,7 +51,7 @@ export function useDeApi() {
         formData.append('_endpointId', endpoint.id);
       }
 
-      const res = await fetch('/api/proxy', {
+      const res = await apiFetch('/api/proxy', {
         method: 'POST',
         headers: formData ? undefined : { 'Content-Type': 'application/json' },
         body: formData || JSON.stringify({ ...params, _endpointId: endpoint.id }),

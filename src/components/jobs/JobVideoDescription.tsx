@@ -16,6 +16,7 @@ import {
   getSourceMetadata,
 } from '@/lib/format-utils';
 import { KeyValueGrid } from '@/components/jobs/KeyValueGrid';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface JobVideoDescriptionProps {
   job: Job;
@@ -165,7 +166,7 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
       // (video.getDescription).
       const query = new URLSearchParams({ kind: 'video-description', jobId: job.id });
       if (resultUrl) query.set('url', resultUrl);
-      const res = await fetch(`/api/result/parsed?${query.toString()}`);
+      const res = await apiFetch(`/api/result/parsed?${query.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load result');
       setResult({

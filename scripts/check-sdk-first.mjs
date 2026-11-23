@@ -205,4 +205,163 @@ for (const record of [false, true]) {
   });
 }
 
+// ── Request engine: server and browser runtime give the same answers ──
+// The /api/proxy flow (lib/request-engine) runs on the server ("SDK runs on:
+// server") and in the page ("browser", lib/browser-sdk). Same inputs must give
+// the same status, body, history row, inspector data and error classification;
+// only `sdk.runtime` differs. The server records through ServerTrafficRecorder
+// (AsyncLocalStorage), the page through the plain TrafficRecorder.
+const { ServerTrafficRecorder } = await import(pathToFileURL('src/lib/deapi-sdk.ts').href);
+const { runProxyRequest, proxyInputFromJson, proxyInputFromFormData } = await import(
+  pathToFileURL('src/lib/request-engine.ts').href
+);
+
+Object.assign(API, {
+  '/api/v2/images/generations/price': () => json(200, { data: { price: 0.0042 } }),
+  '/api/v2/images/generations': () => json(200, { data: { request_id: 'req-123' } }),
+  '/api/v2/images/background-removals/price': () => json(200, { data: { price: 0.001 } }),
+});
+
+function engineSession(runtime) {
+  const recorder = runtime === 'server' ? new ServerTrafficRecorder() : new TrafficRecorder();
+  const client = new DeapiClient({ apiKey: 'not-a-real-key', baseUrl: 'https://example.com', fetch: recorder.fetch, maxRetries: 0, fillModelDefaults: false });
+  return { client, recorder };
+}
+
+function memoryStore() {
+  const jobs = new Map();
+  let n = 0;
+  return {
+    jobs,
+    generateJobId: () => `job-${++n}`,
+    addJob: async (job) => void jobs.set(job.id, structuredClone(job)),
+    updateJob: async (id, update) => {
+      if (!jobs.has(id)) return false;
+      jobs.set(id, { ...jobs.get(id), ...structuredClone(update) });
+      return true;
+    },
+    saveUploads: async (entries) => entries.map(({ field, file }) => ({ field, name: file.name, size: file.size })),
+  };
+}
+
+const WEBHOOK_SECRET = 'placeholder-webhook-secret-abcdefghijklmnop';
+const png = () => new File([new Uint8Array([137, 80, 78, 71])], 'a.png', { type: 'image/png' });
+const CASES = {
+  'JSON submit (webhook secret masked)': () =>
+    proxyInputFromJson({
+      _endpointId: 'txt2img',
+      prompt: 'a lighthouse',
+      model: 'm',
+      width: 512,
+      height: 512,
+      steps: 4,
+      seed: 1,
+      webhook_url: 'https://example.com/hook',
+      webhook_secret: WEBHOOK_SECRET,
+    }),
+  'JSON price check': () =>
+    proxyInputFromJson({ _endpointId: 'txt2img', _priceCalc: true, prompt: 'a lighthouse', model: 'm', width: 512, height: 512, steps: 4 }),
+  'multipart price check with a file': () => {
+    const form = new FormData();
+    form.append('_endpointId', 'img-rmbg');
+    form.append('_priceCalc', 'true');
+    form.append('model', 'm');
+    form.append('image', png());
+    return proxyInputFromFormData(form);
+  },
+  'local SDK validation (nothing sent)': () => {
+    const form = new FormData();
+    form.append('_endpointId', 'img2img');
+    form.append('_priceCalc', 'true');
+    form.append('prompt', 'x');
+    form.append('model', 'm');
+    form.append('image', png());
+    form.append('images[]', png());
+    return proxyInputFromFormData(form);
+  },
+  'API 422 (sent, refused by the API)': () =>
+    proxyInputFromJson({ _endpointId: 'txt2audio', _priceCalc: true, model: 'Qwen3_TTS', text: 'hello', mode: 'voice_design', lang: 'English' }),
+  'unknown endpoint': () => proxyInputFromJson({ _endpointId: 'nope' }),
+};
+
+async function runEngine(runtime, makeInput) {
+  const store = memoryStore();
+  const result = await runProxyRequest(
+    makeInput(),
+    { apiUrl: 'https://example.com/api/v2', apiToken: 'not-a-real-key', apiTransport: 'sdk', sdkFillModelDefaults: false, runtime },
+    store,
+    () => engineSession(runtime)
+  );
+  return { result, jobs: [...store.jobs.values()] };
+}
+
+// Volatile fields and the one intended difference (sdk.runtime) removed.
+function normalize(value) {
+  return JSON.parse(
+    JSON.stringify(value, (key, v) => (['createdAt', 'completedAt', 'runtime'].includes(key) ? undefined : v))
+  );
+}
+
+for (const [name, makeInput] of Object.entries(CASES)) {
+  await check(`engine parity: ${name}`, async () => {
+    const server = await runEngine('server', makeInput);
+    const browser = await runEngine('browser', makeInput);
+    assert.deepEqual(normalize(browser), normalize(server));
+    for (const [runtime, run] of [['server', server], ['browser', browser]]) {
+      const sdk = run.result.body.sdk;
+      if (sdk) assert.equal(sdk.runtime, runtime);
+      for (const job of run.jobs) {
+        if (job.sdk) assert.equal(job.sdk.runtime, runtime);
+        const text = JSON.stringify(job) + JSON.stringify(run.result.body);
+        assert.ok(!text.includes(WEBHOOK_SECRET), 'webhook secret stored or returned in clear');
+        assert.ok(!text.includes('not-a-real-key'), 'API key stored or returned');
+      }
+    }
+  });
+}
+
+await check('engine: submit is accepted, auth and webhook secret masked', async () => {
+  const { result, jobs } = await runEngine('browser', CASES['JSON submit (webhook secret masked)']);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.requestId, 'req-123');
+  assert.equal(jobs[0].status, 'pending');
+  assert.equal(jobs[0].costCredits, 0.0042); // the estimate
+  const headers = Object.fromEntries(Object.entries(jobs[0].rawRequest.headers).map(([k, v]) => [k.toLowerCase(), v]));
+  assert.equal(headers.authorization, 'Bearer ***');
+  assert.equal(jobs[0].params.webhook_secret, `***${WEBHOOK_SECRET.slice(-4)}`);
+  assert.equal(jobs[0].rawRequest.body.webhook_secret, `***${WEBHOOK_SECRET.slice(-4)}`);
+});
+
+await check('engine: price checks complete with their quote', async () => {
+  for (const [name, amount] of [['JSON price check', 0.0042], ['multipart price check with a file', 0.001]]) {
+    const { result, jobs } = await runEngine('browser', CASES[name]);
+    assert.equal(result.status, 200, name);
+    assert.equal(jobs[0].status, 'completed', name);
+    assert.equal(jobs[0].isPriceCheck, true, name);
+    assert.deepEqual(jobs[0].finalPrice, { amount, isEstimated: false }, name);
+  }
+  const { jobs } = await runEngine('browser', CASES['multipart price check with a file']);
+  assert.equal(jobs[0].rawRequest.body._type, 'multipart/form-data');
+  assert.match(String(jobs[0].rawRequest.body.image), /^\[File: a\.png/);
+  assert.equal(jobs[0].uploadedFiles.length, 1);
+});
+
+await check('engine: local SDK validation is a 400 "rejected before sending"', async () => {
+  const { result, jobs } = await runEngine('browser', CASES['local SDK validation (nothing sent)']);
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /^SDK rejected the request before sending: /);
+  assert.equal(result.body.sdk.error.local, true);
+  assert.equal(result.body.rawResponse, null);
+  assert.ok(result.body.rawRequest.body._not_sent);
+  assert.equal(jobs[0].status, 'failed');
+});
+
+await check('engine: an API error keeps its status and is not local', async () => {
+  const { result, jobs } = await runEngine('browser', CASES['API 422 (sent, refused by the API)']);
+  assert.equal(result.status, 422);
+  assert.equal(result.body.sdk.error.local, false);
+  assert.equal(result.body.sdk.error.statusCode, 422);
+  assert.equal(jobs[0].status, 'failed');
+});
+
 console.log(`\ncheck-sdk-first: ${checks} checks passed.`);

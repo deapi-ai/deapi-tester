@@ -9,6 +9,8 @@ import { useJobSocket } from './JobSocketContext';
 import { JobRow } from './jobs/JobRow';
 import { JobLogsView } from './jobs/JobLogsView';
 import { resultMediaUrl } from '@/lib/result-url';
+import { apiFetch } from '@/lib/browser-sdk';
+import { useSdkRuntime } from '@/hooks/useSdkRuntime';
 
 export interface JobsPanelRef {
   refresh: () => void;
@@ -51,6 +53,7 @@ export const JobsPanel = forwardRef<JobsPanelRef, JobsPanelProps>(function JobsP
   const { showError, showSuccess } = useToast();
   const { refreshBalance } = useBalance();
   const { addListener, isConnected } = useJobSocket();
+  const sdkRuntime = useSdkRuntime();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeJobs, setActiveJobs] = useState<Map<string, ActiveJob>>(new Map());
   const [expandedPollings, setExpandedPollings] = useState<Set<string>>(new Set());
@@ -84,7 +87,7 @@ export const JobsPanel = forwardRef<JobsPanelRef, JobsPanelProps>(function JobsP
 
   // Opened through /api/result (the SDK), never straight from storage.
   const handleOpenResult = (url: string) => {
-    window.open(resultMediaUrl(url), '_blank');
+    window.open(resultMediaUrl(url, sdkRuntime), '_blank');
   };
 
   const handleDownload = async (job: Job, resultUrl: string) => {
@@ -95,7 +98,7 @@ export const JobsPanel = forwardRef<JobsPanelRef, JobsPanelProps>(function JobsP
     });
 
     try {
-      const res = await fetch('/api/download', {
+      const res = await apiFetch('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jobId: job.id, resultUrl }),
@@ -274,7 +277,7 @@ export const JobsPanel = forwardRef<JobsPanelRef, JobsPanelProps>(function JobsP
 
       inFlightRef.current.add(job.id);
       try {
-        const res = await fetch(`/api/jobs/${job.requestId}`);
+        const res = await apiFetch(`/api/jobs/${job.requestId}`);
         const data = await res.json();
         if (!res.ok) {
           // Leave the job active; the next tick retries.

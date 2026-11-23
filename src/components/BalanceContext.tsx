@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface BalanceContextValue {
   balance: number | null;
@@ -25,7 +26,7 @@ export function BalanceProvider({ children }: { children: ReactNode }) {
   const refreshBalance = useCallback(async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/balance', { cache: 'no-store' });
+      const res = await apiFetch('/api/balance', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         // v2 returns balance at top level; v1 wrapped it in `data`

@@ -19,6 +19,14 @@ export function JobSdkInfo({ sdk }: { sdk: SdkCallInfo }) {
         >
           {sdk.transport}
         </span>
+        {sdk.runtime === 'browser' && (
+          <span
+            className="text-[9px] px-1.5 py-0.5 rounded font-mono bg-purple-500/15 text-purple-300"
+            title="The SDK ran in the page (Settings → SDK runs on: Browser)"
+          >
+            SDK in browser
+          </span>
+        )}
         <span className="text-[10px] font-mono text-[var(--text-primary)]">{sdk.method}</span>
         {sdk.rawReason && <span className="text-[10px] text-[var(--text-faint)]">{sdk.rawReason}</span>}
         {sdk.transport === 'sdk' && (

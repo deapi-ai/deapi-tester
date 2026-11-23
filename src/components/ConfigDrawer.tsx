@@ -8,7 +8,8 @@ import { useSettings } from './SettingsContext';
 import { useJobSocket } from './JobSocketContext';
 import { SdkSettings } from './SdkSettings';
 import { WebhookEventsList } from './WebhookEventsList';
-import { ApiTransport } from '@/lib/types';
+import { ApiTransport, SdkRuntime } from '@/lib/types';
+import { refreshSdkRuntime } from '@/lib/browser-sdk';
 
 interface ProfileState {
   id: string;
@@ -35,6 +36,7 @@ interface ConfigState {
   fallbackPollIntervalMs: number;
   apiTransport: ApiTransport;
   sdkFillModelDefaults: boolean;
+  sdkRuntime: SdkRuntime;
 }
 
 interface EditForm {
@@ -101,6 +103,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
     fallbackPollIntervalMs: 10000,
     apiTransport: 'sdk',
     sdkFillModelDefaults: true,
+    sdkRuntime: 'server',
   });
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm>(EMPTY_EDIT_FORM);
@@ -155,6 +158,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
         fallbackPollIntervalMs: data.fallbackPollIntervalMs || 10000,
         apiTransport: data.apiTransport === 'raw' ? 'raw' : 'sdk',
         sdkFillModelDefaults: data.sdkFillModelDefaults !== false,
+        sdkRuntime: data.sdkRuntime === 'browser' ? 'browser' : 'server',
       });
     } catch (err) {
       console.error('[deapi-tester] Failed to load config:', err);
@@ -401,9 +405,14 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
           fallbackPollIntervalMs: config.fallbackPollIntervalMs,
           apiTransport: config.apiTransport,
           sdkFillModelDefaults: config.sdkFillModelDefaults,
+          sdkRuntime: config.sdkRuntime,
         }),
       });
       if (!res.ok) throw new Error('Failed to save settings');
+      // Where the SDK runs may have changed: switch the realtime transport and
+      // the in-page SDK runtime over now.
+      await refreshSdkRuntime();
+      reconnectSocket();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
@@ -793,6 +802,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
               <SdkSettings
                 apiTransport={config.apiTransport}
                 sdkFillModelDefaults={config.sdkFillModelDefaults}
+                sdkRuntime={config.sdkRuntime}
                 onChange={(next) => setConfig({ ...config, ...next })}
               />
 

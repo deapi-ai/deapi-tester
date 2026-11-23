@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Self-check: nothing reaches deAPI or its storage except through the SDK.
 //
-// Frontend (src/components, src/hooks, src/app/page.tsx, src/app/layout.tsx):
-// every request target — fetch(), EventSource, WebSocket, XMLHttpRequest,
-// sendBeacon, window.open, and src= / href= of media and links — must be a
-// tester route (`/api/...`), a result routed through `resultMediaUrl()`
+// Frontend (src/components, src/hooks, src/app/page.tsx, src/app/layout.tsx and
+// the in-page SDK runtime src/lib/browser-*.ts):
+// every request target — fetch(), apiFetch(), EventSource, WebSocket,
+// XMLHttpRequest, sendBeacon, window.open, and src= / href= of media and links —
+// must be a tester route (`/api/...`), a result routed through `resultMediaUrl()`
 // (-> /api/result), an in-page data:/blob: URL, or carry an explicit
 // `no-bypass: allow <reason>` comment on its line.
 //
@@ -12,12 +13,28 @@
 // requests / WebSocket except in the SDK bridge (src/lib/deapi-sdk.ts and
 // src/lib/sdk-traffic.ts), where the SDK's injected (recording) fetch lives.
 //
+// "SDK runs on: browser" — the SDK runs in the page and calls deAPI itself:
+//   - a DeapiClient is built only in the in-page runtime (src/lib/browser-*.ts),
+//     the only place allowed to pass `dangerouslyAllowBrowser`; the request
+//     client records through sdk-traffic (`fetch: recorder.fetch`);
+//   - the code the page runs (browser-*.ts and every src/lib module it imports)
+//     has no bare fetch() outside sdk-traffic and no server-only import;
+//   - resultMediaUrl() returns the storage URL for media elements only in browser
+//     mode (the SDK's documented browser use), /api/result otherwise;
+//   - /api/browser-credentials hands out the token only in browser mode, to a
+//     local same-origin request, never cached (lib/credentials-policy.ts, run
+//     below against every case).
+//
 //   node scripts/check-no-bypass.mjs
+import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { register } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
 const ALLOW = /no-bypass:\s*allow\b/;
+const posix = (f) => f.split(path.sep).join('/');
 
 function files(target) {
   const abs = path.join(ROOT, target);
@@ -38,14 +55,19 @@ function safeTarget(expr) {
     /^['"`]#/.test(e) || // in-page anchor
     /^['"`](data|blob):/.test(e) ||
     /^`data:/.test(e) ||
-    /^resultMediaUrl\(/.test(e) // -> /api/result (SDK downloadStream)
+    /^resultMediaUrl\(/.test(e) // -> /api/result (SDK downloadStream); storage URL in browser mode
   );
 }
 
 // ── Frontend ──
-const FRONTEND = ['src/components', 'src/hooks', 'src/app/page.tsx', 'src/app/layout.tsx'].flatMap(files).filter(isCode);
+const isBrowserLib = (f) => /^src\/lib\/browser-[^/]+\.tsx?$/.test(posix(f));
+const FRONTEND = [
+  ...['src/components', 'src/hooks', 'src/app/page.tsx', 'src/app/layout.tsx'].flatMap(files),
+  ...files('src/lib').filter(isBrowserLib),
+].filter(isCode);
 const CALLS = [
   [/\bfetch\(\s*([^,)]*)/g, 'fetch()'],
+  [/(?<![\w`'"])apiFetch\(\s*([^,)]*)/g, 'apiFetch()'],
   [/new\s+EventSource\(\s*([^,)]*)/g, 'EventSource'],
   [/new\s+WebSocket\(\s*([^,)]*)/g, 'WebSocket'],
   [/navigator\.sendBeacon\(\s*([^,)]*)/g, 'sendBeacon'],
@@ -59,6 +81,7 @@ for (const file of FRONTEND) {
     if (/XMLHttpRequest/.test(line)) report(file, i + 1, line, 'XMLHttpRequest');
     for (const [re, what] of CALLS) {
       for (const m of line.matchAll(re)) {
+        if (what === 'apiFetch()' && /function\s+apiFetch/.test(line)) continue; // its definition
         const target = what === 'src/href literal' ? `"${m[1]}"` : m[1];
         if (!safeTarget(target)) report(file, i + 1, line, `${what} target is not /api/... or resultMediaUrl(): ${target.trim()}`);
       }
@@ -67,8 +90,8 @@ for (const file of FRONTEND) {
 }
 
 // ── Server ──
-const SERVER = ['src/app/api', 'src/lib', 'src/middleware.ts'].flatMap(files).filter(isCode);
-const SDK_BRIDGE = new Set([path.join('src', 'lib', 'deapi-sdk.ts'), path.join('src', 'lib', 'sdk-traffic.ts')]);
+const SERVER = ['src/app/api', 'src/lib', 'src/middleware.ts'].flatMap(files).filter(isCode).filter((f) => !isBrowserLib(f));
+const SDK_BRIDGE = new Set(['src/lib/deapi-sdk.ts', 'src/lib/sdk-traffic.ts']);
 const SERVER_CALLS = [
   [/(^|[^.\w])fetch\(/, 'bare fetch()'],
   [/from\s+['"](node:)?https?['"]|require\(\s*['"](node:)?https?['"]\s*\)/, 'node http(s) module'],
@@ -76,7 +99,7 @@ const SERVER_CALLS = [
   [/new\s+WebSocket\(/, 'WebSocket'],
 ];
 for (const file of SERVER) {
-  if (SDK_BRIDGE.has(path.normalize(file))) continue;
+  if (SDK_BRIDGE.has(posix(file))) continue;
   readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, i) => {
     if (ALLOW.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
     for (const [re, what] of SERVER_CALLS) {
@@ -85,9 +108,176 @@ for (const file of SERVER) {
   });
 }
 
+// ── Browser mode: who builds SDK clients ──
+const ALL_SRC = files('src').filter(isCode);
+for (const file of ALL_SRC) {
+  const text = readFileSync(file, 'utf8');
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, i) => {
+    if (/^\s*(\/\/|\*)/.test(line)) return;
+    if (/dangerouslyAllowBrowser\s*:/.test(line) && !isBrowserLib(file)) {
+      report(file, i + 1, line, 'dangerouslyAllowBrowser outside the in-page SDK runtime (src/lib/browser-*.ts)');
+    }
+    if (/new\s+DeapiClient\(/.test(line) && FRONTEND.includes(file) && !isBrowserLib(file)) {
+      report(file, i + 1, line, 'a component builds its own DeapiClient (use apiFetch() / lib/browser-sdk)');
+    }
+  });
+}
+{
+  // The in-page request client records every exchange (inspector, history, masking).
+  const file = 'src/lib/browser-sdk.ts';
+  const text = readFileSync(file, 'utf8');
+  for (const m of text.matchAll(/new\s+DeapiClient\(\{([\s\S]*?)\}\)/g)) {
+    if (!/\bfetch:\s*recorder\.fetch\b/.test(m[1])) {
+      problems.push(`${file}: a DeapiClient without \`fetch: recorder.fetch\` (its traffic would not be recorded or masked)`);
+    }
+  }
+  if (!/new\s+DeapiClient\(/.test(text)) problems.push(`${file}: no in-page DeapiClient found (check is stale)`);
+}
+
+// ── Browser mode: what the page runs ──
+// Every src/lib module the in-page runtime imports (transitively) runs in the
+// browser: no Node-only imports, no server-only modules.
+const SERVER_ONLY = [
+  /^node:/,
+  /^(fs|path|crypto|os|child_process|async_hooks|http|https|net|tls|stream)$/,
+  /^next\/server$/,
+  /(^|\/)(deapi-sdk|storage|config|upload-storage|webhook-storage|realtime-hub)$/,
+];
+const resolveLib = (from, spec) => {
+  let target;
+  if (spec.startsWith('@/')) target = path.join('src', spec.slice(2));
+  else if (spec.startsWith('.')) target = path.join(path.dirname(from), spec);
+  else return undefined;
+  for (const ext of ['.ts', '.tsx', '/index.ts']) if (existsSync(target + ext)) return target + ext;
+  return existsSync(target) ? target : undefined;
+};
+const seen = new Set();
+const queue = files('src/lib').filter(isBrowserLib);
+while (queue.length > 0) {
+  const file = queue.shift();
+  if (seen.has(posix(file))) continue;
+  seen.add(posix(file));
+  const text = readFileSync(file, 'utf8');
+  const specs = [
+    // static imports / re-exports (multi-line ones included); `import type` is erased
+    ...[...text.matchAll(/^\s*(import|export)\s+(type\s+)?([^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)]
+      .filter((m) => !m[2])
+      .map((m) => m[4]),
+    ...[...text.matchAll(/import\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]),
+  ];
+  for (const spec of specs) {
+    if (SERVER_ONLY.some((re) => re.test(spec))) {
+      problems.push(`${posix(file)}: imports server-only '${spec}', but the page runs it (reached from src/lib/browser-*.ts)`);
+      continue;
+    }
+    const next = resolveLib(file, spec);
+    if (next && isCode(next)) queue.push(next);
+  }
+}
+for (const file of seen) {
+  if (SDK_BRIDGE.has(file) || isBrowserLib(file)) continue;
+  readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, i) => {
+    if (ALLOW.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
+    if (/(^|[^.\w])fetch\(/.test(line)) report(file, i + 1, line, 'bare fetch() in code the page runs (outside sdk-traffic)');
+  });
+}
+
+// ── Browser mode: runtime rules ──
+register(pathToFileURL('scripts/ts-hooks.mjs').href);
+const { resultMediaUrl } = await import(pathToFileURL('src/lib/result-url.ts').href);
+const { browserCredentialsAnswer } = await import(pathToFileURL('src/lib/credentials-policy.ts').href);
+const { isLocalRequest } = await import(pathToFileURL('src/lib/local-request.ts').href);
+
+let runtimeChecks = 0;
+const rule = (name, fn) => {
+  try {
+    fn();
+    runtimeChecks += 1;
+  } catch (err) {
+    problems.push(`${name}: ${err.message}`);
+  }
+};
+
+const storage = 'https://storage.example.com/results/a.png?sig=x';
+rule('resultMediaUrl (server mode)', () => {
+  assert.equal(resultMediaUrl(storage), `/api/result?url=${encodeURIComponent(storage)}`);
+  assert.equal(resultMediaUrl(storage, 'server'), `/api/result?url=${encodeURIComponent(storage)}`);
+});
+rule('resultMediaUrl (browser mode)', () => assert.equal(resultMediaUrl(storage, 'browser'), storage));
+
+const SECRET = 'not-a-real-token-value';
+const CLIENT_ID = 'client-id-placeholder';
+const config = (sdkRuntime) => ({
+  activeProfileId: 'p1',
+  profiles: [{ id: 'p1', name: 'Test', apiUrl: 'https://api.example.com/api/v2', apiToken: SECRET, wsClientId: CLIENT_ID }],
+  outputDir: './output',
+  pollingIntervalMs: 2000,
+  maxPollingAttempts: 120,
+  fallbackPollIntervalMs: 10000,
+  apiTransport: 'sdk',
+  sdkFillModelDefaults: true,
+  sdkRuntime,
+});
+const headers = (h) => new Headers(h);
+const leaks = (answer) => JSON.stringify(answer.body).includes(SECRET) || JSON.stringify(answer.body).includes(CLIENT_ID);
+const refused = (answer, why) => {
+  assert.equal(answer.status, 403, `${why}: status ${answer.status}`);
+  assert.ok(!leaks(answer), `${why}: a secret in the answer`);
+  assert.match(answer.headers['Cache-Control'] ?? '', /no-store/, `${why}: cacheable`);
+};
+const LOCAL = { host: 'localhost:3100' };
+
+rule('credentials: server mode refuses (local request)', () => {
+  const a = browserCredentialsAnswer(headers(LOCAL), config('server'));
+  refused(a, 'server mode');
+  assert.equal(a.body.mode, 'server');
+});
+for (const [why, h] of [
+  ['non-local Host', { host: 'tester.example.com' }],
+  ['LAN Host', { host: '198.51.100.20:3100' }],
+  ['tunnel X-Forwarded-Host', { ...LOCAL, 'x-forwarded-host': 'abc.example.com' }],
+  ['Cloudflare tunnel', { ...LOCAL, 'cf-connecting-ip': '203.0.113.7' }],
+  ['cross-site fetch', { ...LOCAL, 'sec-fetch-site': 'cross-site' }],
+  ['same-site fetch', { ...LOCAL, 'sec-fetch-site': 'same-site' }],
+  ['foreign Origin', { ...LOCAL, origin: 'https://evil.example.com' }],
+  ['no Host', {}],
+]) {
+  rule(`credentials: browser mode refuses ${why}`, () => refused(browserCredentialsAnswer(headers(h), config('browser')), why));
+  rule(`credentials: server mode refuses ${why}`, () => refused(browserCredentialsAnswer(headers(h), config('server')), why));
+}
+for (const [why, h] of [
+  ['localhost', LOCAL],
+  ['127.0.0.1', { host: '127.0.0.1:3100' }],
+  ['[::1]', { host: '[::1]:3100' }],
+  ['same-origin page fetch', { ...LOCAL, 'sec-fetch-site': 'same-origin', origin: 'http://localhost:3100' }],
+]) {
+  rule(`credentials: browser mode answers a local ${why} request`, () => {
+    const a = browserCredentialsAnswer(headers(h), config('browser'));
+    assert.equal(a.status, 200);
+    assert.equal(a.body.mode, 'browser');
+    assert.equal(a.body.apiToken, SECRET);
+    assert.match(a.headers['Cache-Control'] ?? '', /no-store/);
+    assert.equal(a.body.webhookSecret, undefined);
+  });
+}
+rule('middleware locality', () => {
+  assert.equal(isLocalRequest(headers(LOCAL)), true);
+  assert.equal(isLocalRequest(headers({ host: 'tester.example.com' })), false);
+  assert.equal(isLocalRequest(headers({ ...LOCAL, 'x-forwarded-host': 'abc.example.com' })), false);
+});
+rule('the route delegates to the policy', () => {
+  const route = readFileSync('src/app/api/browser-credentials/route.ts', 'utf8');
+  assert.match(route, /browserCredentialsAnswer\(request\.headers/);
+  assert.doesNotMatch(route, /apiToken/);
+});
+
 if (problems.length > 0) {
   console.error(`check-no-bypass: ${problems.length} problem(s):\n`);
   for (const p of problems) console.error(`  ${p}`);
   process.exit(1);
 }
-console.log(`check-no-bypass: ${FRONTEND.length} frontend and ${SERVER.length} server files clean.`);
+console.log(
+  `check-no-bypass: ${FRONTEND.length} frontend, ${SERVER.length} server and ${seen.size} in-page modules clean; ` +
+    `${runtimeChecks} browser-mode rules hold.`
+);

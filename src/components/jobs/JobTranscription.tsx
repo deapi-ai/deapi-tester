@@ -10,6 +10,7 @@ import {
   getTranscriptionMeta,
 } from '@/lib/format-utils';
 import { KeyValueGrid } from '@/components/jobs/KeyValueGrid';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface JobTranscriptionProps {
   job: Job;
@@ -167,7 +168,7 @@ export function JobTranscription({ job, resultUrl }: JobTranscriptionProps) {
     try {
       // Fetched and parsed server-side by the SDK (transcription.getTranscript).
       const query = new URLSearchParams({ kind: 'transcript', jobId: job.id, url: resultUrl });
-      const res = await fetch(`/api/result/parsed?${query.toString()}`);
+      const res = await apiFetch(`/api/result/parsed?${query.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load result');
       setResult({

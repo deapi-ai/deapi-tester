@@ -223,6 +223,16 @@ export async function PUT(request: Request) {
       config.apiTransport = body.apiTransport;
     }
 
+    if (body.sdkRuntime !== undefined) {
+      if (body.sdkRuntime !== 'server' && body.sdkRuntime !== 'browser') {
+        return NextResponse.json(
+          { error: "sdkRuntime must be 'server' or 'browser'" },
+          { status: 400 }
+        );
+      }
+      config.sdkRuntime = body.sdkRuntime;
+    }
+
     if (body.sdkFillModelDefaults !== undefined) {
       if (typeof body.sdkFillModelDefaults !== 'boolean') {
         return NextResponse.json(

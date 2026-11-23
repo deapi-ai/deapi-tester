@@ -5,6 +5,7 @@ import { EndpointDefinition, JsonValue } from '@/lib/types';
 import { useToast } from '@/components/Toast';
 import { ENHANCEMENT_TYPES_REQUIRING_IMAGE, enhancementTypeForPath } from '@/lib/prompt-enhancement';
 import { FormFiles } from '@/lib/form-payload';
+import { apiFetch } from '@/lib/browser-sdk';
 
 // The first uploaded image — the reference image for enhancement types that
 // require one (e.g. images.edits / videos.animations).
@@ -79,7 +80,7 @@ export function usePromptBoost({ endpoint, values, files, selectedModelSlug, onC
 
     setIsBoosting(true);
     try {
-      const res = await fetch('/api/proxy', { method: 'POST', body: formData });
+      const res = await apiFetch('/api/proxy', { method: 'POST', body: formData });
       const data = await res.json();
       if (!data.success) {
         showError(data.error || 'Failed to enhance prompt');

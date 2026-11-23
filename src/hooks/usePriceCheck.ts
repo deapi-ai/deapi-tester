@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { EndpointDefinition } from '@/lib/types';
 import { ProxyRequest } from '@/lib/form-payload';
+import { apiFetch } from '@/lib/browser-sdk';
 
 export interface PriceResult {
   credits: number;
@@ -39,8 +40,8 @@ export function usePriceCheck({ endpoint, buildRequest, resetKey, onDone }: UseP
     try {
       const { params, formData } = buildRequest();
       const res = formData
-        ? await fetch('/api/proxy', { method: 'POST', body: formData })
-        : await fetch('/api/proxy', {
+        ? await apiFetch('/api/proxy', { method: 'POST', body: formData })
+        : await apiFetch('/api/proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(params),
