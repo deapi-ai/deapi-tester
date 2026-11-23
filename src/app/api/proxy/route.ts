@@ -8,7 +8,7 @@ import {
   maskSecretFields,
   RecordedRequest,
 } from '@/lib/deapi-sdk';
-import type { RequestOptions } from 'deapi-sdk';
+import type { RequestOptions } from '@deapi/sdk';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { saveUploadedFile } from '@/lib/upload-storage';
 import { getEndpointById } from '@/lib/endpoint-registry';

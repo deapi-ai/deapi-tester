@@ -20,7 +20,7 @@ node scripts/check-no-bypass.mjs      # Browser only calls /api/...; no bare fet
 node scripts/leak-check.mjs --all     # Secrets / private data scan (also runs as the pre-commit hook)
 ```
 The `check-*` scripts are plain node scripts, not npm scripts: package.json cannot be
-committed while its `deapi-sdk` dependency is a local `file:` path (the leak-check hook blocks it).
+committed while its `@deapi/sdk` dependency is a local `file:` path (the leak-check hook blocks it).
 
 ## Dev Server Management
 Use the `/dev-server` slash command for server lifecycle:

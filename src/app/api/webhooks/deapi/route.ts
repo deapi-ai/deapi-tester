@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { constructEvent, InvalidSignatureError, type WebhookEvent } from 'deapi-sdk';
+import { constructEvent, InvalidSignatureError, type WebhookEvent } from '@deapi/sdk';
 import { loadFullConfig } from '@/lib/config';
 import { JsonValue, WebhookRecord } from '@/lib/types';
 import { addWebhook } from '@/lib/webhook-storage';

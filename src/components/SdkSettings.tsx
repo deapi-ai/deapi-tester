@@ -31,7 +31,7 @@ export function SdkSettings({ apiTransport, sdkFillModelDefaults, onChange }: Sd
       </div>
       <p className="text-[11px] text-[var(--text-faint)]">
         {apiTransport === 'sdk'
-          ? 'Each endpoint is sent through its typed deapi-sdk method (client.images.generate, ...): SDK validation, typed errors and model defaults apply.'
+          ? 'Each endpoint is sent through its typed @deapi/sdk method (client.images.generate, ...): SDK validation, typed errors and model defaults apply.'
           : 'Every endpoint is sent as-is through the SDK’s low-level client.http.request (exactly the form values).'}
       </p>
       <label

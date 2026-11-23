@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 
 register(pathToFileURL('scripts/ts-hooks.mjs').href);
 
-const { DeapiClient } = await import('deapi-sdk');
+const { DeapiClient } = await import('@deapi/sdk');
 const { TrafficRecorder } = await import(pathToFileURL('src/lib/deapi-sdk.ts').href);
 const { balanceCore, jobStatusCore } = await import(pathToFileURL('src/lib/route-core.ts').href);
 const { sendViaSdk } = await import(pathToFileURL('src/lib/proxy-sdk.ts').href);

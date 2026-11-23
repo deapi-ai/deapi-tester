@@ -1,7 +1,7 @@
 # deAPI Tester
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js 18.18.0+](https://img.shields.io/badge/Node.js-18.18.0%2B-green.svg)](https://nodejs.org/)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-green.svg)](https://nodejs.org/)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-black.svg)](https://nextjs.org/)
 [![Docker](https://img.shields.io/badge/Docker-ready-blue.svg)](https://www.docker.com/)
 
@@ -41,13 +41,13 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Language:** TypeScript (strict mode)
 - **Styling:** Tailwind CSS
 - **Storage:** Local JSON files (no database required)
-- **deAPI access:** the official TypeScript SDK ([`deapi-sdk`](https://www.npmjs.com/package/deapi-sdk)), server-side only
+- **deAPI access:** the official TypeScript SDK ([`@deapi/sdk`](https://www.npmjs.com/package/@deapi/sdk)), server-side only
 
 ## Getting Started
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22+ (the server-side realtime session needs the global `WebSocket`)
 - npm
 - deAPI account and API token from [deapi.ai](https://deapi.ai)
 
@@ -134,7 +134,7 @@ Realtime status comes from the deAPI SDK's `Realtime` session, opened server-sid
 
 ### API transport (SDK)
 
-All deAPI traffic goes through the official TypeScript SDK (`deapi-sdk`). **Settings → API transport** picks how:
+All deAPI traffic goes through the official TypeScript SDK (`@deapi/sdk`). **Settings → API transport** picks how:
 
 - **SDK methods** (default): each endpoint is sent through its typed SDK method — `client.images.generate`, `client.video.animate`, `client.transcription.createPrice`, `client.jobs.status`, `client.keys.list`, ... — so the SDK's own parameter handling, local validation and typed errors are exercised. The job's **Raw** panel shows the method that was called, the SDK error (class such as `ValidationError` or `InsufficientBalanceError`, its `code` and field errors), and when the SDK rejected a call **before sending** (e.g. a non-HTTPS `webhook_url`, or both `image` and `images`) — no HTTP request is made then.
 - **Raw HTTP**: every endpoint goes through the SDK's low-level `client.http.request` exactly as the form values are, with no SDK validation.

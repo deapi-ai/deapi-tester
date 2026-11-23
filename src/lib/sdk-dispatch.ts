@@ -43,7 +43,7 @@ import type {
   VideoGeneratePriceParams,
   VideoUpscaleParams,
   VideoUpscalePriceParams,
-} from 'deapi-sdk';
+} from '@deapi/sdk';
 import { EndpointDefinition, EndpointParam, JsonValue } from './types';
 
 export interface DispatchInput {

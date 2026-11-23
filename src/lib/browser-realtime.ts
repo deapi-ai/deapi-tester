@@ -8,7 +8,7 @@
 //
 // The credentials come from /api/browser-credentials and live only in this
 // closure (memory) — never in React state, storage or logs.
-import type { JobStatusEvent, Realtime, RealtimeStateChange } from 'deapi-sdk';
+import type { JobStatusEvent, Realtime, RealtimeStateChange } from '@deapi/sdk';
 import {
   errorFields,
   realtimeSettingsOf,
@@ -103,7 +103,7 @@ export function startBrowserRealtime(
     emit({ state: 'connecting' });
     let session: Realtime | undefined;
     try {
-      const { DeapiClient } = await import('deapi-sdk');
+      const { DeapiClient } = await import('@deapi/sdk');
       if (stopped) return;
       const client = new DeapiClient({
         apiKey: creds.apiToken,

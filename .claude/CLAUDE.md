@@ -35,7 +35,7 @@ deapi-tester/
 │   ├── lib/
 │   │   ├── endpoint-registry.ts        # All deAPI endpoint definitions
 │   │   ├── storage.ts                  # JSON file operations
-│   │   ├── deapi-sdk.ts                # deAPI SDK (`deapi-sdk`) client per profile + raw traffic recorder
+│   │   ├── deapi-sdk.ts                # deAPI SDK (`@deapi/sdk`) client per profile + raw traffic recorder
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)

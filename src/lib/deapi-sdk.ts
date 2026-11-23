@@ -1,4 +1,4 @@
-// Server-side bridge between the tester and the deAPI TypeScript SDK (`deapi-sdk`).
+// Server-side bridge between the tester and the deAPI TypeScript SDK (`@deapi/sdk`).
 //
 // Every server route that talks to deAPI builds a client here, per request, so a
 // profile switch takes effect immediately. The client is configured for a
@@ -14,7 +14,7 @@
 // Server-only: never import this from a client component (the token lives here).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { DeapiClient, DeapiError, type FetchLike } from 'deapi-sdk';
+import { DeapiClient, DeapiError, type FetchLike } from '@deapi/sdk';
 import { JsonValue, SdkErrorInfo } from './types';
 
 // The SDK takes the API ORIGIN and adds this prefix itself; tester profiles
@@ -352,7 +352,7 @@ interface SharedEntry {
 }
 
 // Clients are shared per MODULE INSTANCE, not across them: Next bundles each
-// route with its own copy of deapi-sdk (and dev HMR / a rebuilt SDK makes new
+// route with its own copy of @deapi/sdk (and dev HMR / a rebuilt SDK makes new
 // copies), and a client from another copy throws error classes this copy's
 // `instanceof DeapiError` checks do not recognise. So the cache key carries
 // this module instance's id; the map itself lives on globalThis only so that
@@ -435,7 +435,7 @@ export function apiErrorMessage(body: unknown, status: number): string {
 }
 
 // ── SDK errors, duck-typed ──────────────────────────────────────
-// Never `instanceof DeapiError`: Next bundles a copy of deapi-sdk per route (and
+// Never `instanceof DeapiError`: Next bundles a copy of @deapi/sdk per route (and
 // HMR / a rebuilt SDK makes more), so an error can come from another copy whose
 // classes this one does not know. The SDK's error fields are read instead.
 

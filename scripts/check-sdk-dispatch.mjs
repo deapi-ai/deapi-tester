@@ -15,7 +15,7 @@ const { ENDPOINTS } = await import(pathToFileURL('src/lib/endpoint-registry.ts')
 const { SDK_DISPATCH, RAW_ENDPOINTS, checkDispatchCoverage } = await import(
   pathToFileURL('src/lib/sdk-dispatch.ts').href
 );
-const { DeapiClient } = await import('deapi-sdk');
+const { DeapiClient } = await import('@deapi/sdk');
 
 const client = new DeapiClient({ apiKey: 'not-a-real-key', baseUrl: 'https://example.com' });
 const problems = checkDispatchCoverage(ENDPOINTS, client);

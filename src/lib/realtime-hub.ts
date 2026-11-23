@@ -16,7 +16,7 @@
 // Server-only: the API token and the Client ID never leave this module. The SDK
 // redacts both from its errors; the hub scrubs every message once more anyway.
 import { createHash } from 'crypto';
-import { type JobStatusEvent, type Realtime, type RealtimeStateChange } from 'deapi-sdk';
+import { type JobStatusEvent, type Realtime, type RealtimeStateChange } from '@deapi/sdk';
 import { loadFullConfig } from './config';
 import { createDeapiClient } from './deapi-sdk';
 import {

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import type { JobResult, Transcript, VideoDescription } from 'deapi-sdk';
+import type { JobResult, Transcript, VideoDescription } from '@deapi/sdk';
 import { loadConfig } from '@/lib/config';
 import { getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
 import { getJob } from '@/lib/storage';
