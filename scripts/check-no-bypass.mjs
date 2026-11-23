@@ -9,8 +9,8 @@
 // `no-bypass: allow <reason>` comment on its line.
 //
 // Server (src/app/api, src/lib, src/middleware.ts): no bare fetch() / http(s)
-// requests / WebSocket except in src/lib/deapi-sdk.ts, where the SDK's
-// injected (recording) fetch lives.
+// requests / WebSocket except in the SDK bridge (src/lib/deapi-sdk.ts and
+// src/lib/sdk-traffic.ts), where the SDK's injected (recording) fetch lives.
 //
 //   node scripts/check-no-bypass.mjs
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
@@ -68,7 +68,7 @@ for (const file of FRONTEND) {
 
 // ── Server ──
 const SERVER = ['src/app/api', 'src/lib', 'src/middleware.ts'].flatMap(files).filter(isCode);
-const SDK_BRIDGE = path.join('src', 'lib', 'deapi-sdk.ts');
+const SDK_BRIDGE = new Set([path.join('src', 'lib', 'deapi-sdk.ts'), path.join('src', 'lib', 'sdk-traffic.ts')]);
 const SERVER_CALLS = [
   [/(^|[^.\w])fetch\(/, 'bare fetch()'],
   [/from\s+['"](node:)?https?['"]|require\(\s*['"](node:)?https?['"]\s*\)/, 'node http(s) module'],
@@ -76,11 +76,11 @@ const SERVER_CALLS = [
   [/new\s+WebSocket\(/, 'WebSocket'],
 ];
 for (const file of SERVER) {
-  if (path.normalize(file) === SDK_BRIDGE) continue;
+  if (SDK_BRIDGE.has(path.normalize(file))) continue;
   readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, i) => {
     if (ALLOW.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
     for (const [re, what] of SERVER_CALLS) {
-      if (re.test(line)) report(file, i + 1, line, `${what} outside the SDK (src/lib/deapi-sdk.ts)`);
+      if (re.test(line)) report(file, i + 1, line, `${what} outside the SDK bridge (src/lib/deapi-sdk.ts, sdk-traffic.ts)`);
     }
   });
 }
