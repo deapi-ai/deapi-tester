@@ -89,6 +89,53 @@ for (const [method, path] of [['GET', '/'], ['GET', '/api/config'], ['POST', '/a
 }
 expect(true, 'GET', '/', { host: HOST }, 'local page');
 
+// ── Peer addresses (defence in depth behind the 127.0.0.1 bind) ──
+// Next sets X-Forwarded-For to the socket's peer when the client sent none, so
+// a LAN client forging `Host: localhost` arrives with its own address there.
+delete process.env.DEAPI_TESTER_IN_DOCKER;
+for (const [method, path] of [['GET', '/'], ['GET', '/api/browser-credentials'], ['POST', '/api/proxy']]) {
+  for (const [why, h] of [
+    ['LAN peer, forged Host (as Next injects it)', { 'x-forwarded-for': '198.51.100.20' }],
+    ['one non-loopback hop in X-Forwarded-For', { 'x-forwarded-for': '127.0.0.1, 198.51.100.20' }],
+    ['X-Real-IP', { 'x-real-ip': '198.51.100.20' }],
+    ['True-Client-IP', { 'true-client-ip': '203.0.113.7' }],
+    ['Forwarded for=', { forwarded: 'for=198.51.100.20;proto=http' }],
+    ['Forwarded for= (IPv6)', { forwarded: 'for="[2001:db8::1]:4711"' }],
+    ['Forwarded obfuscated', { forwarded: 'for=_hidden' }],
+    ['IPv4-mapped non-loopback', { 'x-forwarded-for': '::ffff:198.51.100.20' }],
+  ]) {
+    expect(false, method, path, { host: HOST, ...h }, why);
+  }
+  for (const [why, h] of [
+    ['127.0.0.1 (as Next injects it)', { 'x-forwarded-for': '127.0.0.1' }],
+    ['::1', { 'x-forwarded-for': '::1' }],
+    ['IPv4-mapped loopback', { 'x-forwarded-for': '::ffff:127.0.0.1' }],
+    ['loopback with port', { 'x-forwarded-for': '127.0.0.1:52344' }],
+    ['Forwarded for="[::1]:port"', { forwarded: 'for="[::1]:4711";proto=http' }],
+    ['loopback chain', { 'x-forwarded-for': '127.0.0.1, ::1', 'x-real-ip': '127.0.0.1' }],
+  ]) {
+    expect(true, method, path, { host: HOST, ...h }, why);
+  }
+}
+// The webhook receiver stays public whatever the peer.
+expect(true, 'POST', '/api/webhooks/deapi', { host: 'abc.example.com', 'x-forwarded-for': '198.51.100.20' }, 'webhook from anywhere');
+// Docker: the image sets DEAPI_TESTER_IN_DOCKER=1 (requests come from the bridge
+// gateway, here 192.0.2.1; the host publishes on 127.0.0.1 only). Host checks still apply.
+process.env.DEAPI_TESTER_IN_DOCKER = '1';
+expect(true, 'GET', '/', { host: 'localhost:1337', 'x-forwarded-for': '192.0.2.1' }, 'Docker bridge peer');
+expect(false, 'GET', '/', { host: 'tester.example.com', 'x-forwarded-for': '192.0.2.1' }, 'Docker: non-local Host still refused');
+delete process.env.DEAPI_TESTER_IN_DOCKER;
+expect(false, 'GET', '/', { host: 'localhost:1337', 'x-forwarded-for': '192.0.2.1' }, 'bridge peer outside Docker');
+
+// ── package.json binds the server to loopback ──
+try {
+  const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts ?? {};
+  for (const name of ['dev', 'start']) assert.match(scripts[name] ?? '', /\s-H\s+127\.0\.0\.1(\s|$)/, `${name} must bind 127.0.0.1`);
+  checks += 1;
+} catch (err) {
+  problems.push(`package.json: ${err.message} (Next listens on every interface by default)`);
+}
+
 // ── The middleware is the gate ──
 try {
   const middleware = readFileSync('src/middleware.ts', 'utf8');

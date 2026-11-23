@@ -4,7 +4,7 @@
 Always use npm scripts from package.json. Never use `npx` for project commands.
 
 ```bash
-npm run dev      # Start dev server (http://localhost:3000)
+npm run dev      # Start dev server (http://localhost:3000, bound to 127.0.0.1 only)
 npm run build    # Production build
 npm run start    # Start production server
 npm run lint     # Run ESLint
@@ -37,6 +37,6 @@ Use the `/dev-server` slash command for server lifecycle:
 - If `@next/swc` version mismatch: run `npm install` to sync dependencies
 
 ## Rules
-- Never use `npx next dev` — always `npm run dev`
+- Never use `npx next dev` — always `npm run dev` (it binds to 127.0.0.1; never bind 0.0.0.0 outside Docker)
 - Never use `npx next build` — always `npm run build`
 - Use consistent path format in commands (forward slashes on Windows in bash)

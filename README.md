@@ -65,7 +65,7 @@ cd deapi-tester
 docker compose up -d
 ```
 
-Open [http://localhost:1337](http://localhost:1337) — enter your API token in the settings drawer that opens automatically.
+Open [http://localhost:1337](http://localhost:1337) — enter your API token in the settings drawer that opens automatically. Inside the container the server listens on `0.0.0.0` (it has to); `docker-compose.yml` publishes the port on the host's `127.0.0.1` only, so the tester is not reachable from your network.
 
 ### Manual
 
@@ -76,7 +76,7 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000) in your browser. `npm run dev` / `npm run start` bind to `127.0.0.1` only (`-H 127.0.0.1`).
 
 ### Configuration
 
@@ -163,6 +163,8 @@ Every job form has optional **Webhook URL** / **Webhook Secret** fields (under *
 deAPI only delivers to a **public HTTPS URL**, so receiving webhooks on your machine needs a tunnel. Use the tunnel URL plus `/api/webhooks/deapi` as the job's Webhook URL.
 
 > **Warning:** a tunnel to the tester exposes the **whole app** — the proxy spends your credits, and history, settings and live events are readable. Tunnel **only the webhook path**. As a second line of defence the tester answers every request that does not come from `localhost` / `127.0.0.1` / `[::1]` with **403**, except `POST /api/webhooks/deapi`.
+
+> **Bind address:** the tester binds to `127.0.0.1`. Never run it with `-H 0.0.0.0` (or any other non-loopback address) on a shared network: anyone who can reach the port could spend your credits and, in browser mode, read your API token. Tunnels still work because they connect from loopback. Behind that, the middleware also refuses requests whose `Host` / `X-Forwarded-Host` is not a loopback name or whose peer address (`X-Forwarded-For`, which Next fills in with the real peer, `X-Real-IP`, `True-Client-IP`, `Forwarded`) is not loopback — defence in depth only, since a client on the network can forge those headers; the bind address is what keeps it out. The Docker image is the one exception (`DEAPI_TESTER_IN_DOCKER=1`: requests come from the bridge; the port is published on the host's loopback only).
 
 > **Cross-site requests (CSRF):** any website you visit can make your browser send requests to `localhost`. The tester therefore refuses every state-changing request (anything but `GET` / `HEAD` / `OPTIONS`) that another site's page made — `Sec-Fetch-Site: cross-site` or `same-site` (another app on another localhost port), or an `Origin` whose host differs from the request's `Host` — with **403**. Only the webhook receiver `POST /api/webhooks/deapi` is exempt: deAPI calls it from outside without an `Origin`, and every delivery is verified against its signature. Requests without those headers (curl, scripts on your machine) are served. The rules live in `src/lib/request-gate.ts` and are self-checked by `node scripts/check-csrf.mjs`.
 
