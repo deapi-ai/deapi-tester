@@ -24,6 +24,7 @@ deapi-tester/
 │   │   │   ├── proxy/route.ts          # Proxy to deAPI (adds auth, logs; sdk or raw transport)
 │   │   │   ├── webhooks/deapi/route.ts # Receive webhooks (SDK constructEvent signature check)
 │   │   │   ├── events/route.ts         # SSE stream of realtime job status (SDK Realtime)
+│   │   │   ├── websocket-config/route.ts # Discovered realtime settings (client.websocketConfig), Client ID masked
 │   │   │   ├── result/parsed/route.ts  # Transcripts / video descriptions parsed by the SDK
 │   │   │   ├── poll/[id]/route.ts      # SSE stream for job status
 │   │   │   ├── endpoints/route.ts      # GET endpoint registry
@@ -49,6 +50,8 @@ deapi-tester/
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
 │   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile
+│   │   ├── realtime-config.ts          # Profile -> realtime overrides (the SDK discovers the rest)
+│   │   ├── websocket-discovery.ts      # Isomorphic client.websocketConfig() core for Settings
 │   │   ├── route-core.ts               # SDK-first balance / job-status logic (self-checked)
 │   │   ├── result-url.ts               # resultMediaUrl(): results go through /api/result, never direct
 │   │   ├── config.ts                   # Configuration management
@@ -149,6 +152,10 @@ deapi-tester/
 - In server mode (default) the frontend never talks to deAPI directly — always through the backend routes
 - Proxy adds auth header, logs request/response to history
 - Job status polling via Server-Sent Events (SSE) from backend to frontend
+- Realtime needs only the API key: `client.realtime(clientId?, overrides)` discovers the client id,
+  channel, WebSocket server, app key and auth endpoint (`GET /websocket`). Profile WebSocket fields
+  are optional overrides; pass only the ones a profile sets (`realtimeArgsOf`). `wsEnabled: false`
+  is the only way realtime is off. Never send the page a Client ID the profile does not set.
 - Endpoint Registry defines form STRUCTURE only (field names, types, required) — NO hardcoded values
 - All model data (slugs, limits, defaults, voices, languages) comes from `/api/models` → `ModelsContext`
 - Adding new endpoint = adding entry in registry (one file)

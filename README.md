@@ -85,7 +85,7 @@ A ready-to-use **Production** profile (pointing at `https://api.deapi.ai/api/v2`
 **Option 1: UI Configuration (Recommended for local use)**
 
 1. Click the **gear icon** in the top right corner
-2. Enter your deAPI token (and, optionally, a per-profile WebSocket **Client ID** — see [Real-Time Updates](#real-time-updates-sdk-realtime))
+2. Enter your deAPI token — that is all realtime needs too (see [Real-Time Updates](#real-time-updates-sdk-realtime))
 3. Create additional profiles for other environments if needed
 4. Click **Save** — your configuration is written to `data/config.json` (created on first save)
 
@@ -111,7 +111,7 @@ DEAPI_FALLBACK_POLLING_INTERVAL_MS=10000
 # NEXT_PUBLIC_SITE_URL=https://your-domain.com
 ```
 
-> **Note:** WebSocket settings (Client ID, key, host) are **per profile** and are configured in the UI, not via environment variables.
+> **Note:** WebSocket overrides (Client ID, key, host, auth URL) are optional, **per profile**, and set in the UI, not via environment variables.
 
 **Priority:** Environment variables override `data/config.json` values when both exist.
 
@@ -123,14 +123,15 @@ DEAPI_FALLBACK_POLLING_INTERVAL_MS=10000
 
 ### Real-Time Updates (SDK Realtime)
 
-Realtime status comes from the deAPI SDK's `Realtime` session, opened server-side (`src/lib/realtime-hub.ts`) and relayed to the browser over Server-Sent Events (`/api/events`); the token and Client ID never reach the browser. HTTP polling stays as an automatic fallback.
+Realtime status comes from the deAPI SDK's `Realtime` session, opened server-side (`src/lib/realtime-hub.ts`) and relayed to the browser over Server-Sent Events (`/api/events`); the token and Client ID never reach the browser (in "SDK runs on: browser" mode the session runs in the page instead). HTTP polling stays as an automatic fallback.
 
 - **Realtime = primary.** Live `processing` → `done` status, progress, and image previews arrive through the SDK session (one WebSocket for the active profile, shared by every open tab). The connection indicator sits in the header, left of the balance: **WS live / connecting / reconnecting / down / off** — the SDK's own connection states.
 - **Polling = fallback.** A slow reconciliation poll runs only when realtime is quiet (configurable via the **Fallback poll interval** setting, default 10s). It is also what surfaces **failures**, which deAPI delivers via webhooks rather than over the socket.
-- **What you need to enable it:** the per-profile **API token** plus a **Client ID** (your private channel `private-client.{id}`), taken from the [deAPI dashboard](https://app.deapi.ai). Add the Client ID in **Settings → edit profile → WebSocket**. Without a Client ID, the profile simply runs on polling — nothing breaks.
-- **Per-environment connection** (key, host, port, TLS) **auto-fills** from the profile's API URL for production (the built-in preset), so in most cases the Client ID is the only field you add. All of these are editable in the profile's WebSocket section; for any other environment, enter its WebSocket key and host there. An explicit **auth URL** override is honoured via the SDK's `authUrl` realtime option (blank = `<API origin>/broadcasting/auth`). The profile's **cluster** field no longer has an effect.
+- **What you need to enable it:** just the profile's **API token**. The SDK discovers the rest from the API (`GET /websocket`, `client.websocketConfig()`): your Client ID and private channel, the WebSocket server (host, port, TLS), its app key and the channel auth endpoint. **Settings → edit profile → WebSocket** shows what was discovered (Client ID masked). Untick **Enabled** to run a profile on polling only.
+- **Overrides (optional):** the profile's Client ID, app key, host / port / TLS and auth URL fields override the discovered value one by one; leave them empty to use discovery. Only the fields you fill are passed to `client.realtime()`. The **cluster** field has no effect.
+- **WebSocket Config** (Utility group) calls `GET /websocket` through `client.websocketConfig()` like any other endpoint, with the raw response in the inspector.
 
-> WebSocket settings are stored per profile in `data/config.json` and read only by the server; switching or editing the active profile re-opens the session for the new profile.
+> WebSocket overrides are stored per profile in `data/config.json`; switching or editing the active profile re-opens the session for the new profile. Profiles saved by older versions may hold the former production preset (app key / host) as overrides: clear those fields to use discovery.
 
 ### API transport (SDK)
 
@@ -200,6 +201,7 @@ deapi-tester/
 │   │   ├── api/
 │   │   │   ├── proxy/            # Proxy requests to deAPI
 │   │   │   ├── events/           # SSE stream of realtime job status (SDK Realtime)
+│   │   │   ├── websocket-config/ # Discovered realtime settings (client.websocketConfig), Client ID masked
 │   │   │   ├── jobs/[id]/        # One-shot job status fetch + persist (poll fallback)
 │   │   │   ├── endpoints/        # GET endpoint registry
 │   │   │   ├── history/          # Job history CRUD
