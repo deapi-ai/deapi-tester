@@ -1,18 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isLocalRequest } from '@/lib/local-request';
+import { gateRequest } from '@/lib/request-gate';
 
-// The tester is a LOCAL tool: its pages and API routes spend credits (proxy),
-// expose history and settings, and stream realtime events. When it is reached
-// through anything but localhost — a tunnel opened to receive webhooks, a LAN
-// address — only the webhook receiver is served; everything else is 403.
-
-const PUBLIC_ROUTE = '/api/webhooks/deapi';
-
+// Serves only what a local tool should: the webhook receiver to anyone (it
+// verifies signatures), everything else only to local requests, and no
+// state-changing request made by another site's page (CSRF). The rules are
+// lib/request-gate.ts (self-checked by scripts/check-csrf.mjs).
 export function middleware(request: NextRequest) {
-  if (isLocalRequest(request.headers)) return NextResponse.next();
-  if (request.method === 'POST' && request.nextUrl.pathname === PUBLIC_ROUTE) return NextResponse.next();
-  return new NextResponse('Forbidden: the deAPI tester only serves the webhook receiver to non-local requests.', {
-    status: 403,
+  const refusal = gateRequest(request.method, request.nextUrl.pathname, request.headers);
+  if (!refusal) return NextResponse.next();
+  return new NextResponse(refusal.message, {
+    status: refusal.status,
     headers: { 'Content-Type': 'text/plain' },
   });
 }

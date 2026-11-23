@@ -43,6 +43,7 @@ deapi-tester/
 │   │   ├── results-core.ts             # Isomorphic models / parsed-result cores
 │   │   ├── browser-sdk.ts              # "SDK runs on: browser": in-page SDK runtime, apiFetch() drop-in
 │   │   ├── local-request.ts            # Is a request local? (middleware, browser-credentials)
+│   │   ├── request-gate.ts             # What the middleware serves: local only, no cross-site writes (CSRF)
 │   │   ├── credentials-policy.ts       # Who gets the token for browser mode (self-checked)
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
@@ -133,7 +134,9 @@ deapi-tester/
 - Nothing reaches deAPI or its storage except through the SDK: in server mode the browser only calls
   `/api/...` (results via `/api/result`), server code has no bare `fetch()` outside the SDK bridge
   (`src/lib/deapi-sdk.ts`, `src/lib/sdk-traffic.ts`; `node scripts/check-no-bypass.mjs`).
-  `src/middleware.ts` serves only `POST /api/webhooks/deapi` to non-localhost requests.
+  `src/middleware.ts` (rules in `src/lib/request-gate.ts`) serves only `POST /api/webhooks/deapi` to
+  non-localhost requests and refuses state-changing requests made by another site's page (CSRF:
+  `Sec-Fetch-Site` cross-site / same-site, or an `Origin` host != `Host`); `node scripts/check-csrf.mjs`.
 - "SDK runs on" (`sdkRuntime`): `server` (default) or `browser`. UI code calls deAPI-backed routes
   with `apiFetch()` (lib/browser-sdk), which in browser mode runs the same isomorphic cores
   (request-engine, route-core, results-core) with an in-page SDK client. Keep those cores free of
