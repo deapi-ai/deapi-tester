@@ -110,43 +110,45 @@ async function browserCredentials(): Promise<BrowserSdkCredentials | null> {
   };
 }
 
-// A fresh in-page client + recorder per request, so concurrent requests keep
-// separate inspector traffic (the server routes a shared client's traffic with
-// AsyncLocalStorage; the browser has none).
+// One base client per API URL + token + fillModelDefaults, and per request a
+// derived client with its own recorder: `base.withOptions({ fetch })`. Derived
+// clients share the base's caches (model catalogue for fillModelDefaults,
+// realtime discovery), so the catalogue is loaded once and recorded on the
+// request that needed it first — as with the server's shared clients — while
+// concurrent requests keep separate inspector traffic (the server routes a
+// shared client's traffic with AsyncLocalStorage; the browser has none).
 //
-// The model-card cache behind fillModelDefaults is handed from one client to
-// the next (per API URL + token), so the catalogue is loaded once and recorded
-// on the request that needed it first — as with the server's shared clients —
-// instead of on every request. The SDK keeps that cache in the slot
-// `client.http.cardCache` (marked internal; there is no public way to share
-// it). Without the slot every client just loads its own catalogue.
-const lastCardClient = new Map<string, { cardCache?: unknown }>();
+// The base client itself never sends anything: its fetch refuses, so no
+// traffic can bypass a recorder.
+const unrecordedFetch = (): Promise<Response> =>
+  Promise.reject(new Error('[deapi-tester] in-page base SDK client used without a recorder'));
+const baseClients = new Map<string, DeapiClient>();
 
-function shareCardCache(client: DeapiClient, creds: BrowserSdkCredentials): void {
-  if (!('cardCache' in client.http)) return;
-  const http = client.http as unknown as { cardCache?: unknown };
-  const key = `${creds.apiUrl.trim()}\n${creds.apiToken.trim()}`;
-  const previous = lastCardClient.get(key);
-  if (previous?.cardCache !== undefined) http.cardCache = previous.cardCache;
-  if (lastCardClient.size >= 8 && !previous) lastCardClient.clear();
-  lastCardClient.set(key, http);
+function baseClient(creds: BrowserSdkCredentials, baseUrl: string, fillModelDefaults: boolean): DeapiClient {
+  const key = JSON.stringify([creds.apiUrl.trim(), creds.apiToken.trim(), fillModelDefaults]);
+  let client = baseClients.get(key);
+  if (!client) {
+    client = new DeapiClient({
+      apiKey: creds.apiToken,
+      baseUrl,
+      fillModelDefaults,
+      maxRetries: 0,
+      fetch: unrecordedFetch,
+      // Local tool, the user's own key: the documented bring-your-own-key case.
+      dangerouslyAllowBrowser: true,
+      logger: { warn: (message: string) => console.warn(`[deapi-tester] ${message}`) },
+    });
+    if (baseClients.size >= 8) baseClients.clear();
+    baseClients.set(key, client);
+  }
+  return client;
 }
 
 function browserSession(creds: BrowserSdkCredentials, fillModelDefaults: boolean): DeapiSession {
   checkProfile(creds.apiUrl, creds.apiToken);
   const { baseUrl, rewriteUrl } = resolveSdkBase(creds.apiUrl);
   const recorder = new TrafficRecorder(rewriteUrl);
-  const client = new DeapiClient({
-    apiKey: creds.apiToken,
-    baseUrl,
-    fillModelDefaults,
-    maxRetries: 0,
-    fetch: recorder.fetch,
-    // Local tool, the user's own key: the documented bring-your-own-key case.
-    dangerouslyAllowBrowser: true,
-    logger: { warn: (message: string) => console.warn(`[deapi-tester] ${message}`) },
-  });
-  if (fillModelDefaults) shareCardCache(client, creds);
+  const client = baseClient(creds, baseUrl, fillModelDefaults).withOptions({ fetch: recorder.fetch });
   return { client, recorder };
 }
 

@@ -15,8 +15,9 @@
 //
 // "SDK runs on: browser" — the SDK runs in the page and calls deAPI itself:
 //   - a DeapiClient is built only in the in-page runtime (src/lib/browser-*.ts),
-//     the only place allowed to pass `dangerouslyAllowBrowser`; the request
-//     client records through sdk-traffic (`fetch: recorder.fetch`);
+//     the only place allowed to pass `dangerouslyAllowBrowser`; the base client
+//     cannot send, every request client is `base.withOptions({ fetch:
+//     recorder.fetch })` (records through sdk-traffic, shares the caches);
 //   - the code the page runs (browser-*.ts and every src/lib module it imports)
 //     has no bare fetch() outside sdk-traffic and no server-only import;
 //   - media elements and result links use resultMediaUrl() -> /api/result (the
@@ -124,15 +125,28 @@ for (const file of ALL_SRC) {
   });
 }
 {
-  // The in-page request client records every exchange (inspector, history, masking).
+  // The in-page request clients record every exchange (inspector, history,
+  // masking): the base client (shared caches) has a fetch that refuses, and
+  // every request uses `base.withOptions({ fetch: recorder.fetch })`.
   const file = 'src/lib/browser-sdk.ts';
-  const text = readFileSync(file, 'utf8');
-  for (const m of text.matchAll(/new\s+DeapiClient\(\{([\s\S]*?)\}\)/g)) {
-    if (!/\bfetch:\s*recorder\.fetch\b/.test(m[1])) {
-      problems.push(`${file}: a DeapiClient without \`fetch: recorder.fetch\` (its traffic would not be recorded or masked)`);
+  const text = readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(\/\/|\*)/.test(line))
+    .join('\n');
+  const clients = [...text.matchAll(/new\s+DeapiClient\(\{([\s\S]*?)\}\)/g)];
+  for (const m of clients) {
+    if (!/\bfetch:\s*unrecordedFetch\b/.test(m[1])) {
+      problems.push(`${file}: an in-page base DeapiClient without \`fetch: unrecordedFetch\` (it could send unrecorded traffic)`);
     }
   }
-  if (!/new\s+DeapiClient\(/.test(text)) problems.push(`${file}: no in-page DeapiClient found (check is stale)`);
+  if (!/const unrecordedFetch = \(\): Promise<Response> =>\s*Promise\.reject\(/.test(text)) {
+    problems.push(`${file}: unrecordedFetch must refuse every request`);
+  }
+  const derived = [...text.matchAll(/\.withOptions\(\{([^}]*)\}\)/g)];
+  if (derived.length === 0 || derived.some((m) => !/\bfetch:\s*recorder\.fetch\b/.test(m[1]))) {
+    problems.push(`${file}: every per-request client must be \`withOptions({ fetch: recorder.fetch })\``);
+  }
+  if (clients.length === 0) problems.push(`${file}: no in-page DeapiClient found (check is stale)`);
 }
 
 // ── Browser mode: what the page runs ──
