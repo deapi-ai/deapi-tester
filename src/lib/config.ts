@@ -80,6 +80,7 @@ const DEFAULT_CONFIG_FULL: AppConfigFull = {
   fallbackPollIntervalMs: 10000,
   apiTransport: 'sdk',
   sdkFillModelDefaults: true,
+  sdkRuntime: 'server',
 };
 
 // Check if config is old format (flat) or new format (with profiles)
@@ -113,6 +114,7 @@ function migrateOldConfig(oldConfig: OldConfig): AppConfigFull {
     fallbackPollIntervalMs: DEFAULT_CONFIG_FULL.fallbackPollIntervalMs,
     apiTransport: DEFAULT_CONFIG_FULL.apiTransport,
     sdkFillModelDefaults: DEFAULT_CONFIG_FULL.sdkFillModelDefaults,
+    sdkRuntime: DEFAULT_CONFIG_FULL.sdkRuntime,
   };
 }
 
@@ -187,6 +189,7 @@ export function loadConfig(): AppConfig {
     maxPollingAttempts: fullConfig.maxPollingAttempts,
     apiTransport: fullConfig.apiTransport === 'raw' ? 'raw' : 'sdk',
     sdkFillModelDefaults: fullConfig.sdkFillModelDefaults !== false,
+    sdkRuntime: fullConfig.sdkRuntime === 'browser' ? 'browser' : 'server',
   };
 }
 

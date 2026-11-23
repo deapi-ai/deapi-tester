@@ -6,7 +6,7 @@
 // client.jobs.status()) or its typed errors (DeapiError.statusCode / body).
 // The recorded raw exchange only fills the inspector, and everything works when
 // nothing was recorded. raw transport: client.http.get, read from the body.
-import { DeapiSession, errorBodyOf, errorMessage, isHttpError, httpStatusOf, parseResponseText } from './deapi-sdk';
+import { DeapiSession, errorBodyOf, errorMessage, isHttpError, httpStatusOf, parseResponseText } from './sdk-traffic';
 import { asJson, outcomeFromError, outcomeFromRawCall } from './proxy-sdk';
 import { ApiTransport, Job, JsonValue } from './types';
 

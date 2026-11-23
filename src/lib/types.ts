@@ -169,6 +169,10 @@ export interface Job {
 // (client.images.generate, ...). `raw`: the generic client.http.request proxy.
 export type ApiTransport = 'sdk' | 'raw';
 
+// Where the deAPI SDK runs: on the Next.js server (default) or in the page
+// (bring-your-own-key style: the browser talks to deAPI directly).
+export type SdkRuntime = 'server' | 'browser';
+
 // A typed SDK error (or a local SDK validation error), for the inspector.
 export interface SdkErrorInfo {
   className: string;               // e.g. ValidationError, InsufficientBalanceError, Error
@@ -190,6 +194,8 @@ export interface SdkExtraRequest {
 
 export interface SdkCallInfo {
   transport: ApiTransport;
+  // Where the SDK ran (absent on older jobs = server).
+  runtime?: SdkRuntime;
   // The SDK method that was called, e.g. "client.images.generate", or
   // "client.http.request" for the generic proxy / endpoints without a typed method.
   method: string;
@@ -248,6 +254,7 @@ export interface AppConfigFull {
   fallbackPollIntervalMs: number;  // default 10000 — reconciliation poll cadence (WS is primary)
   apiTransport: ApiTransport;      // default 'sdk' — typed SDK methods vs generic HTTP proxy
   sdkFillModelDefaults: boolean;   // default true — SDK `fillModelDefaults` in sdk transport
+  sdkRuntime: SdkRuntime;          // default 'server' — where the SDK runs (server or the page)
 }
 
 // Flat configuration (for backward compatibility with existing code)
@@ -259,6 +266,7 @@ export interface AppConfig {
   maxPollingAttempts?: number;     // default 120 (4 minutes)
   apiTransport: ApiTransport;
   sdkFillModelDefaults: boolean;
+  sdkRuntime: SdkRuntime;
 }
 
 // Model data from deAPI /models endpoint

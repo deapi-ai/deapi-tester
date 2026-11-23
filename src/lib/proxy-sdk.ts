@@ -21,7 +21,7 @@ import {
   parseResponseText,
   requestPath,
   sdkErrorInfo,
-} from './deapi-sdk';
+} from './sdk-traffic';
 import { DispatchInput, SdkBinding } from './sdk-dispatch';
 import { JsonValue, SdkCallInfo } from './types';
 

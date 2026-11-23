@@ -1,4 +1,4 @@
-import { DeapiSession, errorBodyOf, errorMessage, httpStatusOf, parseResponseText } from './deapi-sdk';
+import { DeapiSession, errorBodyOf, errorMessage, httpStatusOf, parseResponseText } from './sdk-traffic';
 
 // Shared pagination walker for deAPI list endpoints.
 //

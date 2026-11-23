@@ -1,19 +1,12 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
-import { apiErrorMessage, getDeapiSession, errorMessage, httpStatusOf, isHttpError, typedErrorMessage } from '@/lib/deapi-sdk';
-import { fetchAllPages } from '@/lib/pagination';
-import { asJson } from '@/lib/proxy-sdk';
+import { getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
+import { modelsCore } from '@/lib/results-core';
 
 // Force dynamic to prevent caching - config can change
 export const dynamic = 'force-dynamic';
 
-// GET /api/models - The full deAPI model catalogue (deAPI caps `limit` at 50,
-// so every page is walked). One attempt per page: a 429 is reported at once.
-//
-// sdk transport: the SDK's ModelInfo list from `client.models.listAll()`. If the
-// SDK rejects the catalogue's shape (e.g. one malformed model), the route falls
-// back to the raw page walk so the UI keeps a catalogue, and says so in
-// `warning`. raw transport: the raw page walk (lib/pagination).
+// GET /api/models - The full deAPI model catalogue (see lib/results-core).
 export async function GET() {
   try {
     const config = loadConfig();
@@ -26,33 +19,11 @@ export async function GET() {
     }
 
     const session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
-    const headers = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
-    let warning: string | undefined;
-
-    if (config.apiTransport === 'sdk') {
-      try {
-        const models = await session.recorder.scope(() => session.client.models.listAll());
-        return NextResponse.json({ data: asJson(models) }, { headers });
-      } catch (err) {
-        if (isHttpError(err)) {
-          return NextResponse.json({ error: typedErrorMessage(err) }, { status: httpStatusOf(err) });
-        }
-        if (err instanceof Error && (err.name === 'NetworkError' || err.name === 'AbortError')) throw err;
-        warning = `SDK could not read the catalogue (${errorMessage(err)}); showing the raw list`;
-        console.warn(`[deapi-tester] ${warning}`);
-      }
-    }
-
-    const result = await fetchAllPages(session, '/models');
-
-    if (!result.ok) {
-      return NextResponse.json(
-        { error: apiErrorMessage(result.body, result.status) },
-        { status: result.status }
-      );
-    }
-
-    return NextResponse.json({ data: result.data, meta: result.meta, ...(warning ? { warning } : {}) }, { headers });
+    const out = await modelsCore(session, config.apiTransport);
+    return NextResponse.json(out.body, {
+      status: out.status,
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+    });
   } catch (error) {
     console.error('[deapi-tester] GET /api/models error:', error);
     return NextResponse.json(
