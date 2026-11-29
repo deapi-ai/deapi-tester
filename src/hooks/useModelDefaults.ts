@@ -43,10 +43,13 @@ export function useModelDefaults({
   const { limits } = getModelInfoParts(selectedModel);
   const inferenceType = endpoint.inferenceType ?? endpoint.id;
 
-  // Auto-select the first model when models load or the endpoint changes
+  // Auto-select the first model when models load or the endpoint changes.
+  // Only for a model DROPDOWN: a typed model id (sync transcription, the
+  // OpenAI-compatible endpoints) is not in the catalogue and must not be
+  // replaced by the first catalogue model, or cleared.
   useEffect(() => {
     if (models.length === 0) return;
-    if (!endpoint.params.some((p) => p.name === 'model')) return;
+    if (!endpoint.params.some((p) => p.name === 'model' && p.type === 'select')) return;
 
     const filtered = modelsForInferenceType(models, inferenceType);
     setValues((prev) => {

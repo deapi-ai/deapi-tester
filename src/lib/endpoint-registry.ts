@@ -118,6 +118,16 @@ const modelSelectParam = (): EndpointParam => ({
   description: 'AI model to use for generation',
 });
 
+// Model of the synchronous transcription endpoints: typed, because GET /models
+// never lists sync transcription models (see the endpoints below).
+const syncModelParam = (): EndpointParam => ({
+  name: 'model',
+  label: 'Model',
+  type: 'text',
+  required: true,
+  description: 'Sync transcription model id. It is not in the model list (the API leaves sync models out), so type it.',
+});
+
 // Webhook fields of a job endpoint. Both optional; the API (and the SDK, which
 // checks them before sending) require an https URL and a 32-255 char secret.
 const webhookParams = (): EndpointParam[] => [
@@ -1073,8 +1083,11 @@ const REGISTRY: EndpointDefinition[] = [
   // there is no job to track. The length / size limits are the API's and may
   // change: a clip over them gets a 422 on `source_file` that states the
   // current limit — longer audio goes to Audio File to Text. Limited
-  // availability: accounts without access get a 404 or a 422 on `model` (the
-  // model list shows the sync model only to such accounts).
+  // availability: accounts without access get a 404 or a 422 on `model`.
+  //
+  // The model is typed, not picked: GET /models leaves sync transcription
+  // models out on purpose (they are served by this endpoint only), even for
+  // accounts with access, so a model dropdown would always be empty.
   {
     id: 'audiofile2txt-sync',
     name: 'Audio File to Text (sync)',
@@ -1098,7 +1111,7 @@ const REGISTRY: EndpointDefinition[] = [
         accept: 'audio/*,video/webm,video/mp4',
         description: 'A short clip. Over the API limit: 422 on source_file (the message states the limit).',
       },
-      modelSelectParam(),
+      syncModelParam(),
       {
         name: 'include_ts',
         label: 'Include Timestamps',
@@ -1148,7 +1161,7 @@ const REGISTRY: EndpointDefinition[] = [
         placeholder: '10',
         description: 'Audio length in seconds.',
       },
-      modelSelectParam(),
+      syncModelParam(),
     ],
   },
 

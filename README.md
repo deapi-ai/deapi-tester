@@ -184,7 +184,7 @@ ingress:
 
 ### Synchronous transcription
 
-**Transcription → Audio File to Text (sync)** sends `POST /audio/transcriptions/sync`: fast transcription for short audio clips (currently up to 60 s, see [docs.deapi.ai](https://docs.deapi.ai)). The transcript and the charged `price` are in the response, so the row completes at once. Timestamps are optional (segment or word level). A clip over the limit gets a `422` on `source_file` whose message states the current limit; use **Audio File to Text** for longer audio. **Sync Transcription Price by Duration** quotes by length alone. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model` (and the model list does not offer the model).
+**Transcription → Audio File to Text (sync)** sends `POST /audio/transcriptions/sync`: fast transcription for short audio clips (currently up to 60 s, see [docs.deapi.ai](https://docs.deapi.ai)). The transcript and the charged `price` are in the response, so the row completes at once. Timestamps are optional (segment or word level). A clip over the limit gets a `422` on `source_file` whose message states the current limit; use **Audio File to Text** for longer audio. **Sync Transcription Price by Duration** quotes by length alone. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. The model id is typed, not picked: `GET /models` leaves sync transcription models out on purpose (they are served by their own endpoint only), even for accounts that have access.
 
 ### OpenAI-compatible API
 
