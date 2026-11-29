@@ -34,6 +34,8 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **SDK Transport** - Requests go through the typed deAPI SDK methods (or raw HTTP), with SDK errors and model-default filling visible in the inspector
 - **Webhooks** - Optional webhook fields on every job; deliveries verified with the SDK and listed in Settings
 - **Account & Keys** - Account, usage, payments and API key endpoints (admin keys)
+- **Synchronous Transcription** - Fast transcription for short audio clips: the transcript comes back in the response, no job to track (limited availability)
+- **OpenAI-compatible API** - Chat completions (with and without streaming) and transcription on the OpenAI-compatible base URL, with a cost check of `usage.cost` against `X-DeAPI-Cost`
 
 ## Tech Stack
 
@@ -180,6 +182,20 @@ ingress:
   - service: http_status:404
 ```
 
+### Synchronous transcription
+
+**Transcription → Audio File to Text (sync)** sends `POST /audio/transcriptions/sync`: fast transcription for short audio clips (currently up to 60 s, see [docs.deapi.ai](https://docs.deapi.ai)). The transcript and the charged `price` are in the response, so the row completes at once. Timestamps are optional (segment or word level). A clip over the limit gets a `422` on `source_file` whose message states the current limit; use **Audio File to Text** for longer audio. **Sync Transcription Price by Duration** quotes by length alone. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model` (and the model list does not offer the model).
+
+### OpenAI-compatible API
+
+The **OpenAI-compatible** group calls the OpenAI-compatible API with the active profile's token. Its base URL is a profile setting (**Settings → edit profile → OpenAI-compatible URL**); the Production profile uses `https://oai.deapi.ai/v1`, and a profile without one cannot use these endpoints. There is no SDK method for this API, so they always go through the SDK's low-level `client.http.request` (recorded like every other call).
+
+- **Models (OpenAI-compatible)** — `GET /models`: chat models with their pricing, plus media models.
+- **Chat Completion** — `POST /chat/completions` with one user message (and an optional system message). Keep tests cheap: a small model, `reasoning_effort: none`, a small `max_tokens`. With **Stream** on, the tester asks for the final usage chunk (`stream_options.include_usage`) and shows the assembled text under `_tester`. The inspector's `_tester.cost_check` compares the cost: without streaming `usage.cost` must equal the `X-DeAPI-Cost` header (`match`); a stream has no header and reports `usage.cost` in its last usage chunk (`stream_usage_cost`).
+- **Transcription (OpenAI-compatible)** — `POST /audio/transcriptions` (multipart `file`, `model`, `response_format`, `timestamp_granularities[]`, `language`). The synchronous model is not served on this route yet: expect `404 model_not_found` for it; job-based transcription models work.
+
+Rows of these endpoints are stored under `oai/<path>`, since their paths overlap with the native API's.
+
 ## Usage
 
 1. **Select an endpoint** from the left sidebar (grouped by category: Image, Video, Audio, etc.)
@@ -270,6 +286,7 @@ deapi-tester/
 │       ├── deapi-sdk.ts          # deAPI SDK client per profile + raw traffic recorder
 │       ├── realtime-hub.ts       # Server-side SDK Realtime session, fanned out to /api/events
 │       ├── sdk-dispatch.ts       # Registry endpoint -> typed SDK method (sdk transport)
+│       ├── oai.ts                # OpenAI-compatible endpoints: chat body, SSE reading, cost check
 │       ├── proxy-sdk.ts          # Run a typed SDK call, report request/response/SDK error
 │       ├── webhook-storage.ts    # Received webhook deliveries (data/webhooks.json)
 │       ├── config.ts             # Configuration management

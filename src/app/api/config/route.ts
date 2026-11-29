@@ -88,7 +88,7 @@ export async function PUT(request: Request) {
               { status: 400 }
             );
           }
-          const { name, apiUrl, apiToken } = body.profile;
+          const { name, apiUrl, apiToken, oaiUrl } = body.profile;
           if (!name || typeof name !== 'string') {
             return NextResponse.json(
               { error: 'profile.name is required' },
@@ -99,6 +99,7 @@ export async function PUT(request: Request) {
             name,
             apiUrl: apiUrl || 'https://api.deapi.ai/api/v2',
             apiToken: apiToken || '',
+            ...(typeof oaiUrl === 'string' ? { oaiUrl: oaiUrl.trim() } : {}),
           });
           const config = loadFullConfig();
           return NextResponse.json({

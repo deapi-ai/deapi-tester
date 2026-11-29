@@ -28,6 +28,7 @@ interface ProfileState {
   wsAuthUrl?: string;
   hasWebhookSecret?: boolean;
   webhookSecret?: string; // masked
+  oaiUrl?: string;
 }
 
 interface ConfigState {
@@ -53,6 +54,7 @@ interface EditForm {
   wsCluster: string;
   wsAuthUrl: string;
   webhookSecret: string; // only sent when typed (the stored one is never shown)
+  oaiUrl: string;
 }
 
 const EMPTY_EDIT_FORM: EditForm = {
@@ -68,6 +70,7 @@ const EMPTY_EDIT_FORM: EditForm = {
   wsCluster: 'mt1',
   wsAuthUrl: '',
   webhookSecret: '',
+  oaiUrl: '',
 };
 
 // A deAPI v2 base URL normally ends with /api/v2. We don't hard-block other
@@ -211,6 +214,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
       wsCluster: profile.wsCluster ?? 'mt1',
       wsAuthUrl: profile.wsAuthUrl ?? '',
       webhookSecret: '',
+      oaiUrl: profile.oaiUrl ?? '',
     });
   };
 
@@ -247,6 +251,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
         wsForceTLS: editForm.wsForceTLS,
         wsCluster: editForm.wsCluster.trim(),
         wsAuthUrl: editForm.wsAuthUrl.trim(),
+        oaiUrl: editForm.oaiUrl.trim(),
       };
       if (editForm.apiToken) {
         updates.apiToken = editForm.apiToken;
@@ -542,6 +547,14 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                         onChange={e => setEditForm({ ...editForm, apiToken: e.target.value })}
                         className="w-full rounded px-2 py-1.5 text-sm font-mono"
                         placeholder={profile.hasToken ? 'Leave empty to keep current' : 'API Token'}
+                      />
+                      <input
+                        type="text"
+                        value={editForm.oaiUrl}
+                        onChange={e => setEditForm({ ...editForm, oaiUrl: e.target.value })}
+                        className="w-full rounded px-2 py-1.5 text-sm font-mono"
+                        placeholder="OpenAI-compatible URL (e.g. https://oai.deapi.ai/v1)"
+                        title="Base URL of the OpenAI-compatible API, used by the OpenAI-compatible endpoints with this profile's token. Leave empty to disable them."
                       />
 
                       {/* WebSocket (realtime) settings */}

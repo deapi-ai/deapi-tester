@@ -10,6 +10,16 @@ function generateProfileId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
+// The production API and its OpenAI-compatible twin. A profile on the
+// production API without an `oaiUrl` (saved before the field existed) gets the
+// production one; any other environment sets its own in Settings.
+const PRODUCTION_API_URL = 'https://api.deapi.ai/api/v2';
+const PRODUCTION_OAI_URL = 'https://oai.deapi.ai/v1';
+
+function defaultOaiUrl(apiUrl: string): string {
+  return apiUrl.trim().replace(/\/+$/, '') === PRODUCTION_API_URL ? PRODUCTION_OAI_URL : '';
+}
+
 // Backfill the WebSocket fields with "not set". They are optional overrides:
 // the SDK discovers the realtime settings from GET /websocket, and only the
 // values a profile sets win over discovery (lib/realtime-config.ts). Port / TLS
@@ -25,6 +35,7 @@ function normalizeProfile(profile: ConfigProfile): ConfigProfile {
     wsCluster: profile.wsCluster ?? 'mt1',
     wsClientId: profile.wsClientId ?? '',
     wsAuthUrl: profile.wsAuthUrl ?? '',
+    oaiUrl: profile.oaiUrl ?? defaultOaiUrl(profile.apiUrl),
   };
 }
 
@@ -32,8 +43,9 @@ function normalizeProfile(profile: ConfigProfile): ConfigProfile {
 const DEFAULT_PROFILE: ConfigProfile = {
   id: 'default',
   name: 'Production',
-  apiUrl: 'https://api.deapi.ai/api/v2',
+  apiUrl: PRODUCTION_API_URL,
   apiToken: '',
+  oaiUrl: PRODUCTION_OAI_URL,
 };
 
 // Default full configuration
@@ -150,6 +162,7 @@ export function loadConfig(): AppConfig {
   return {
     apiUrl: activeProfile.apiUrl,
     apiToken: activeProfile.apiToken,
+    oaiUrl: activeProfile.oaiUrl ?? defaultOaiUrl(activeProfile.apiUrl),
     outputDir: fullConfig.outputDir,
     pollingIntervalMs: fullConfig.pollingIntervalMs,
     maxPollingAttempts: fullConfig.maxPollingAttempts,
@@ -255,6 +268,7 @@ export function updateProfile(profileId: string, updates: Partial<Omit<ConfigPro
   if (updates.wsClientId !== undefined) profile.wsClientId = updates.wsClientId;
   if (updates.wsAuthUrl !== undefined) profile.wsAuthUrl = updates.wsAuthUrl;
   if (updates.webhookSecret !== undefined) profile.webhookSecret = updates.webhookSecret;
+  if (updates.oaiUrl !== undefined) profile.oaiUrl = updates.oaiUrl;
 
   saveFullConfig(fullConfig);
   return profile;

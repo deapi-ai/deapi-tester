@@ -65,6 +65,7 @@ export function browserCredentialsAnswer(headers: Headers, config: AppConfigFull
       profileId: profile.id,
       apiUrl: profile.apiUrl,
       apiToken: profile.apiToken,
+      oaiUrl: profile.oaiUrl ?? '',
       ...realtime,
       apiTransport: config.apiTransport === 'raw' ? 'raw' : 'sdk',
       sdkFillModelDefaults: config.sdkFillModelDefaults !== false,

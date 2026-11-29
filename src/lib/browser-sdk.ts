@@ -28,6 +28,7 @@ export interface BrowserSdkCredentials {
   profileId?: string;
   apiUrl: string;
   apiToken: string;
+  oaiUrl: string;
   apiTransport: ApiTransport;
   sdkFillModelDefaults: boolean;
 }
@@ -106,6 +107,7 @@ async function browserCredentials(): Promise<BrowserSdkCredentials | null> {
     profileId: body.profileId,
     apiUrl: body.apiUrl,
     apiToken: body.apiToken,
+    oaiUrl: typeof body.oaiUrl === 'string' ? body.oaiUrl : '',
     apiTransport: body.apiTransport === 'raw' ? 'raw' : 'sdk',
     sdkFillModelDefaults: body.sdkFillModelDefaults !== false,
   };
@@ -196,12 +198,13 @@ async function proxyHandler(creds: BrowserSdkCredentials, init?: RequestInit): P
     {
       apiUrl: creds.apiUrl,
       apiToken: creds.apiToken,
+      oaiUrl: creds.oaiUrl,
       apiTransport: creds.apiTransport,
       sdkFillModelDefaults: creds.sdkFillModelDefaults,
       runtime: 'browser',
     },
     browserStore,
-    ({ fillModelDefaults }) => browserSession(creds, fillModelDefaults)
+    ({ fillModelDefaults, apiUrl }) => browserSession({ ...creds, apiUrl: apiUrl ?? creds.apiUrl }, fillModelDefaults)
   );
   return respond(result.body, result.status);
 }

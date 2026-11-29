@@ -47,6 +47,7 @@ deapi-tester/
 │   │   ├── request-gate.ts             # What the middleware serves: local only, no cross-site writes (CSRF)
 │   │   ├── credentials-policy.ts       # Who gets the token for browser mode (self-checked)
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
+│   │   ├── oai.ts                      # OpenAI-compatible endpoints (`api: 'oai'`): chat body, SSE, cost check
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
 │   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile
@@ -159,6 +160,10 @@ deapi-tester/
 - Endpoint Registry defines form STRUCTURE only (field names, types, required) — NO hardcoded values
 - All model data (slugs, limits, defaults, voices, languages) comes from `/api/models` → `ModelsContext`
 - Adding new endpoint = adding entry in registry (one file)
+- OpenAI-compatible endpoints (`api: 'oai'` in the registry) go to the profile's `oaiUrl` with the same
+  token, always through `client.http.request` (no SDK method; listed in `RAW_ENDPOINTS`). Their job
+  rows are stored as `oai/<path>` (`jobPathOf`), since `/models` and `/audio/transcriptions` also
+  exist on the native API
 - Adding new model to deAPI = ZERO code changes (auto-discovered via /models API)
 
 ## deAPI Base URL

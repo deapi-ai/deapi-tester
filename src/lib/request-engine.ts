@@ -6,12 +6,13 @@
 // session comes from.
 import type { RequestOptions } from '@deapi/sdk';
 import { DeapiSession, describeFormData, errorMessage as errorText, maskSecretFields, RecordedRequest } from './sdk-traffic';
-import { getEndpointById } from './endpoint-registry';
+import { getEndpointById, jobPathOf } from './endpoint-registry';
 import { fetchAllPages, PAGE_LIMIT } from './pagination';
 import { buildPriceFilePayload } from './price-payload';
 import { INLINE_BOOST_FIELD, enhancementTypeForPath, supportsInlineBoost } from './prompt-enhancement';
 import { MODELS_LIST_ALL, DispatchInput, sdkBinding } from './sdk-dispatch';
 import { asJson, CallOutcome, outcomeFromRawBody, outcomeFromRawCall, sendViaSdk } from './proxy-sdk';
+import { dropEmptyFormFields, OAI_CHAT_ENDPOINT, OAI_RAW_REASON, oaiChatBody, readOaiResponse } from './oai';
 import { ApiTransport, Job, JsonValue, SdkCallInfo, SdkRuntime, UploadedFile } from './types';
 
 export interface FileEntry {
@@ -32,6 +33,8 @@ export interface ProxyInput {
 export interface ProxySettings {
   apiUrl: string;
   apiToken: string;
+  // Base URL of the OpenAI-compatible API ('' = the OAI endpoints are off).
+  oaiUrl?: string;
   apiTransport: ApiTransport;
   sdkFillModelDefaults: boolean;
   runtime: SdkRuntime;
@@ -46,7 +49,8 @@ export interface JobStore {
   saveUploads(entries: FileEntry[]): Promise<UploadedFile[] | undefined>;
 }
 
-export type CreateSession = (options: { fillModelDefaults: boolean }) => DeapiSession;
+// `apiUrl` overrides the profile's API URL (the OAI endpoints use `oaiUrl`).
+export type CreateSession = (options: { fillModelDefaults: boolean; apiUrl?: string }) => DeapiSession;
 
 export interface ProxyResult {
   status: number;
@@ -221,6 +225,17 @@ export async function runProxyRequest(
       return await failEarly('API token not configured. Please set your token in settings.', 401);
     }
 
+    // OpenAI-compatible endpoints: another base URL, same token, no SDK method.
+    const isOai = endpoint.api === 'oai';
+    const oaiUrl = (config.oaiUrl ?? '').trim();
+    if (isOai && !oaiUrl) {
+      return await failEarly(
+        'No OpenAI-compatible URL set for this profile (Settings → edit profile → OpenAI-compatible URL).',
+        400
+      );
+    }
+    const baseUrl = isOai ? oaiUrl : config.apiUrl;
+
     // Build request - use priceCalcPath if price calculation mode
     let targetPath = isPriceCalc ? endpoint.priceCalcPath! : endpoint.path;
 
@@ -235,15 +250,15 @@ export async function runProxyRequest(
       return value !== undefined && value !== null ? String(value) : '';
     });
 
-    const url = config.apiUrl.replace(/\/$/, '') + targetPath;
+    const url = baseUrl.replace(/\/$/, '') + targetPath;
 
     // All deAPI traffic goes through the SDK (one attempt, raw traffic recorded).
     // sdk transport: the endpoint's typed SDK method; raw: client.http.request.
     const transport = config.apiTransport;
-    const fillModelDefaults = transport === 'sdk' && config.sdkFillModelDefaults;
+    const fillModelDefaults = !isOai && transport === 'sdk' && config.sdkFillModelDefaults;
     let session: DeapiSession;
     try {
-      session = createSession({ fillModelDefaults });
+      session = createSession(isOai ? { fillModelDefaults: false, apiUrl: oaiUrl } : { fillModelDefaults });
     } catch (err) {
       // A malformed profile API URL: a settings problem, not a server fault.
       return await failEarly(err instanceof Error ? err.message : 'Invalid API configuration', 400);
@@ -257,11 +272,20 @@ export async function runProxyRequest(
     let sendOptions: RequestOptions;
     let bodyForLog: JsonValue;
 
+    // The chat form's fields become an OpenAI chat body (messages, stream
+    // options); it is also what the job is logged with.
+    if (isOai && endpoint.id === OAI_CHAT_ENDPOINT) {
+      const chatBody = oaiChatBody(params);
+      for (const key of Object.keys(params)) delete params[key];
+      Object.assign(params, chatBody);
+    }
+
     if (endpoint.contentType === 'multipart' && formData) {
       // Remove our internal fields
       formData.delete('_endpointId');
       formData.delete('_priceCalc');
       formData.delete('_jobId');
+      if (isOai) dropEmptyFormFields(formData);
       // Sent unchanged as the SDK's raw `body`: stays multipart even without
       // files, with the original field order (ordered reference lists).
       sendOptions = { body: formData };
@@ -429,7 +453,7 @@ export async function runProxyRequest(
     // be exercised — and their request/response inspected — from the jobs list.
     const jobId = providedJobId || store.generateJobId();
     // Store the actual API path (without leading slash) as endpointId
-    const jobEndpointId = targetPath.replace(/^\//, '');
+    const jobEndpointId = jobPathOf(endpoint, targetPath);
     const job: Job = {
       id: jobId,
       requestId: '', // Will be updated after response
@@ -476,8 +500,9 @@ export async function runProxyRequest(
     let sentRequest: RecordedRequest | undefined;
 
     // The typed SDK method for this call (sdk transport), or why there is none.
-    const binding =
-      transport !== 'sdk'
+    const binding = isOai
+      ? { raw: OAI_RAW_REASON }
+      : transport !== 'sdk'
         ? { raw: 'raw transport (API transport setting)' }
         : shouldFetchAllPages
           ? endpoint.id === 'models'
@@ -570,6 +595,22 @@ export async function runProxyRequest(
           client.http.request(endpoint.method, targetPath, { ...sendOptions, signal: controller.signal })
         );
         outcome = outcomeFromRawCall(call);
+        // OAI answers: SSE streams and plain text are not JSON, errors are
+        // OpenAI envelopes, and the cost is checked against X-DeAPI-Cost.
+        const oaiResponse = isOai ? call.exchange?.response : undefined;
+        if (oaiResponse) {
+          const reading = readOaiResponse(oaiResponse);
+          outcome = {
+            ...outcome,
+            ok: oaiResponse.status >= 200 && oaiResponse.status < 300 && reading.error === undefined,
+            rawResponse: reading.rawResponse,
+            error: reading.error ?? outcome.error,
+            costCredits: reading.costCredits,
+            requestId: undefined,
+            quote: undefined,
+          };
+          if (!outcome.ok && outcome.error === undefined) outcome.error = `HTTP ${oaiResponse.status}`;
+        }
       }
     } finally {
       clearTimeout(timeoutId);

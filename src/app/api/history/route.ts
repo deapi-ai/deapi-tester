@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadHistory, deleteJob, clearHistory, getJob, getJobByRequestId, addJob, generateJobId, updateJob } from '@/lib/storage';
-import { getEndpointById } from '@/lib/endpoint-registry';
+import { getEndpointById, jobPathOf } from '@/lib/endpoint-registry';
 import { Job, JsonValue } from '@/lib/types';
 import { maskSecretFields } from '@/lib/deapi-sdk';
 import { sanitizeJobWrite as sanitize } from '@/lib/history-sanitize';
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
       id: jobId,
       requestId: '',
       // Store the API path (without leading slash), matching the proxy convention.
-      endpointId: endpoint.path.replace(/^\//, ''),
+      endpointId: jobPathOf(endpoint),
       params,
       rawRequest: {
         method: endpoint.method,

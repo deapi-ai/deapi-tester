@@ -39,12 +39,14 @@ export async function POST(request: Request) {
       {
         apiUrl: config.apiUrl,
         apiToken: config.apiToken,
+        oaiUrl: config.oaiUrl,
         apiTransport: config.apiTransport,
         sdkFillModelDefaults: config.sdkFillModelDefaults,
         runtime: 'server',
       },
       serverStore,
-      ({ fillModelDefaults }) => getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken, fillModelDefaults })
+      ({ fillModelDefaults, apiUrl }) =>
+        getDeapiSession({ apiUrl: apiUrl ?? config.apiUrl, apiToken: config.apiToken, fillModelDefaults })
     );
     return NextResponse.json(result.body, { status: result.status });
   } catch (error) {

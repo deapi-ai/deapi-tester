@@ -76,6 +76,10 @@ export interface EndpointDefinition {
   // form can produce, e.g. by duration alone). Its rows are logged as price
   // checks: the figure is a quote and nothing was charged.
   priceOnly?: boolean;
+  // 'oai' = the OpenAI-compatible API: `path` is relative to the profile's
+  // `oaiUrl` (e.g. https://oai.deapi.ai/v1), not to its `apiUrl`. No SDK method
+  // exists for it: always sent with client.http.request (lib/oai.ts).
+  api?: 'oai';
   params: EndpointParam[];
 }
 
@@ -91,6 +95,7 @@ export type EndpointGroup =
   | 'embeddings'
   | 'prompt-enhancement'
   | 'utility'
+  | 'oai'
   | 'account';
 
 export interface EndpointGroupMeta {
@@ -242,6 +247,10 @@ export interface ConfigProfile {
   // Secret that signs webhook deliveries for this profile (verified by
   // /api/webhooks/deapi). Secret like the token: masked in config responses.
   webhookSecret?: string;
+  // Base URL of the OpenAI-compatible API for this environment (e.g.
+  // https://oai.deapi.ai/v1), used by the "OpenAI-compatible" endpoints with
+  // the same API token. Blank = those endpoints are unavailable.
+  oaiUrl?: string;
 }
 
 // Full configuration with multiple profiles
@@ -261,6 +270,7 @@ export interface AppConfigFull {
 export interface AppConfig {
   apiUrl: string;
   apiToken: string;
+  oaiUrl: string;                  // '' when the profile has none
   outputDir: string;
   pollingIntervalMs?: number;      // default 2000
   maxPollingAttempts?: number;     // default 120 (4 minutes)

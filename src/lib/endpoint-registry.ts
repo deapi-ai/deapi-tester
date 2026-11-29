@@ -72,6 +72,12 @@ export const ENDPOINT_GROUPS: EndpointGroupMeta[] = [
     description: 'Balance, models, job results',
   },
   {
+    id: 'oai',
+    label: 'OpenAI-compatible',
+    icon: '🧩',
+    description: 'Chat and transcription on the OpenAI-compatible API (profile OAI URL)',
+  },
+  {
     id: 'account',
     label: 'Account & Keys',
     icon: '🔑',
@@ -1062,6 +1068,90 @@ const REGISTRY: EndpointDefinition[] = [
     ],
   },
 
+  // Synchronous transcription: fast transcription for short audio clips. The
+  // transcript (and the charged `price`) come back in the response itself, so
+  // there is no job to track. The length / size limits are the API's and may
+  // change: a clip over them gets a 422 on `source_file` that states the
+  // current limit — longer audio goes to Audio File to Text. Limited
+  // availability: accounts without access get a 404 or a 422 on `model` (the
+  // model list shows the sync model only to such accounts).
+  {
+    id: 'audiofile2txt-sync',
+    name: 'Audio File to Text (sync)',
+    group: 'transcription',
+    method: 'POST',
+    path: '/audio/transcriptions/sync',
+    description:
+      'Fast transcription for short audio clips: the transcript is in the response (no job, no polling). Longer audio gets a 422 stating the limit — use Audio File to Text. Limited availability: without access 404 or 422 on model.',
+    contentType: 'multipart',
+    isAsync: false,
+    hasPriceCalc: true,
+    priceCalcPath: '/audio/transcriptions/sync/price',
+    inferenceType: 'audio_sync2text',
+    params: [
+      {
+        name: 'source_file',
+        label: 'Audio File',
+        type: 'file',
+        required: true,
+        // Browser voice notes are WebM / MP4 containers.
+        accept: 'audio/*,video/webm,video/mp4',
+        description: 'A short clip. Over the API limit: 422 on source_file (the message states the limit).',
+      },
+      modelSelectParam(),
+      {
+        name: 'include_ts',
+        label: 'Include Timestamps',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'Return segments with times.',
+      },
+      {
+        name: 'ts_level',
+        label: 'Timestamp Level',
+        type: 'select',
+        required: false,
+        default: 'segment',
+        options: [
+          { value: 'segment', label: 'Segment' },
+          { value: 'word', label: 'Word' },
+        ],
+        optionsFromModel: 'timestamp_levels',
+        visibleWhen: [{ field: 'include_ts', values: ['true'] }],
+        description: 'Word = one segment for the clip with per-word times. Sent only with timestamps.',
+      },
+    ],
+  },
+
+  {
+    id: 'audiosync2txt-price',
+    name: 'Sync Transcription Price by Duration',
+    group: 'transcription',
+    method: 'POST',
+    path: '/audio/transcriptions/sync/price',
+    description:
+      'Quote a synchronous transcription by length alone (billed per second). Nothing is uploaded or charged.',
+    contentType: 'multipart',
+    isAsync: false,
+    hasPriceCalc: false,
+    priceOnly: true,
+    inferenceType: 'audio_sync2text',
+    params: [
+      {
+        name: 'duration_seconds',
+        label: 'Duration (seconds)',
+        type: 'number',
+        required: true,
+        min: 0.1,
+        step: 1,
+        placeholder: '10',
+        description: 'Audio length in seconds.',
+      },
+      modelSelectParam(),
+    ],
+  },
+
   // ── Video Description ─────────────────────────────────────
   // One API path for both sources, like transcription: deAPI resolves
   // video2desc vs video_file2desc from whether video_url or video_file is sent,
@@ -1428,6 +1518,159 @@ const REGISTRY: EndpointDefinition[] = [
     ],
   },
 
+  // ── OpenAI-compatible API ─────────────────────────────────
+  // Sent to the profile's `oaiUrl` with the same token (lib/oai.ts). Model ids
+  // here are typed, not picked: the OAI catalogue (chat models included) is
+  // its own GET /models, not the native model list.
+  {
+    id: 'oai-models',
+    name: 'Models (OpenAI-compatible)',
+    group: 'oai',
+    method: 'GET',
+    path: '/models',
+    description: 'The OpenAI-compatible model list for this key: chat models with pricing, plus media models.',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [],
+  },
+
+  {
+    id: 'oai-chat',
+    name: 'Chat Completion',
+    group: 'oai',
+    method: 'POST',
+    path: '/chat/completions',
+    description:
+      'One chat turn. The inspector checks the cost: without streaming usage.cost must equal the X-DeAPI-Cost header; with streaming usage.cost comes in the final usage chunk (no header).',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [
+      {
+        name: 'model',
+        label: 'Model',
+        type: 'text',
+        required: true,
+        placeholder: 'seed-2.0-mini',
+        description: 'A chat model id from Models (OpenAI-compatible). Pick a cheap one for tests.',
+      },
+      {
+        name: 'message',
+        label: 'Message',
+        type: 'textarea',
+        required: true,
+        default: 'Say hello in three words.',
+        description: 'Sent as the user message.',
+      },
+      {
+        name: 'system',
+        label: 'System',
+        type: 'textarea',
+        required: false,
+        description: 'Optional system message.',
+      },
+      {
+        name: 'max_tokens',
+        label: 'Max Tokens',
+        type: 'number',
+        required: false,
+        default: 32,
+        min: 1,
+        step: 1,
+        description: 'Includes reasoning tokens: too small a cap can leave the answer empty.',
+      },
+      {
+        name: 'reasoning_effort',
+        label: 'Reasoning Effort',
+        type: 'select',
+        required: false,
+        default: 'none',
+        options: [
+          { value: 'none', label: 'none' },
+          { value: 'minimal', label: 'minimal' },
+          { value: 'low', label: 'low' },
+          { value: 'medium', label: 'medium' },
+          { value: 'high', label: 'high' },
+          { value: 'xhigh', label: 'xhigh' },
+          { value: 'max', label: 'max' },
+        ],
+        description: 'none keeps a test cheap. Some models take only some values (400 lists them).',
+      },
+      {
+        name: 'stream',
+        label: 'Stream',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'Server-sent events; the tester asks for the final usage chunk and assembles the text.',
+      },
+    ],
+  },
+
+  {
+    id: 'oai-transcriptions',
+    name: 'Transcription (OpenAI-compatible)',
+    group: 'oai',
+    method: 'POST',
+    path: '/audio/transcriptions',
+    description:
+      'OpenAI-shaped transcription. Expected today: the sync model is not served on this route yet and answers 404 model_not_found; job-based transcription models work. Cost: usage.cost and the X-DeAPI-Cost header.',
+    contentType: 'multipart',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [
+      {
+        name: 'file',
+        label: 'Audio File',
+        type: 'file',
+        required: true,
+        accept: 'audio/*,video/webm,video/mp4',
+      },
+      {
+        name: 'model',
+        label: 'Model',
+        type: 'text',
+        required: true,
+        description: 'A transcription model id from Models (OpenAI-compatible).',
+      },
+      {
+        name: 'response_format',
+        label: 'Response Format',
+        type: 'select',
+        required: false,
+        default: 'verbose_json',
+        options: [
+          { value: 'json', label: 'json' },
+          { value: 'text', label: 'text' },
+          { value: 'verbose_json', label: 'verbose_json' },
+        ],
+      },
+      {
+        name: 'timestamp_granularities[]',
+        label: 'Timestamp Granularity',
+        type: 'select',
+        required: false,
+        options: [
+          { value: 'segment', label: 'segment' },
+          { value: 'word', label: 'word' },
+        ],
+        description: 'word adds top-level words[] to verbose_json.',
+      },
+      {
+        name: 'language',
+        label: 'Language',
+        type: 'text',
+        required: false,
+        placeholder: 'auto',
+        description: 'ISO-639-1 hint. Has no effect on models that detect the language themselves.',
+      },
+    ],
+  },
+
   // ── Account & keys (GET only; ADMIN keys — an API-role key gets 403) ──
   {
     id: 'account',
@@ -1556,9 +1799,17 @@ export function getEndpointById(id: string): EndpointDefinition | undefined {
 // The proxy stores the API path without its leading slash (e.g. "aud2video",
 // "videos/upscales"), which often differs from the registry id (e.g. "audio2video",
 // "vid-upscale"). Used to map a history job back to its endpoint definition.
+// The path a job row stores for an endpoint (no leading slash). OpenAI-compatible
+// endpoints are prefixed with "oai/": their paths (/models, /audio/transcriptions)
+// collide with the native API's.
+export function jobPathOf(endpoint: Pick<EndpointDefinition, 'path' | 'api'>, path: string = endpoint.path): string {
+  const bare = path.replace(/^\//, '');
+  return endpoint.api === 'oai' ? `oai/${bare}` : bare;
+}
+
 export function getEndpointByApiPath(apiPath: string): EndpointDefinition | undefined {
   const normalized = apiPath.replace(/^\//, '');
-  const byPath = ENDPOINTS.find(e => e.path.replace(/^\//, '') === normalized);
+  const byPath = ENDPOINTS.find(e => jobPathOf(e) === normalized);
   if (byPath) return byPath;
   // Price-check jobs store the /price path they called — map them back to the
   // endpoint they priced so the row can be duplicated into the same form. A few
@@ -1584,7 +1835,7 @@ export function getEndpointForJob(
   const normalized = job.endpointId.replace(/^\//, '');
   const candidates = ENDPOINTS.filter(
     e =>
-      e.path.replace(/^\//, '') === normalized ||
+      jobPathOf(e) === normalized ||
       e.priceCalcPath?.replace(/^\//, '') === normalized
   );
   if (candidates.length > 1) {

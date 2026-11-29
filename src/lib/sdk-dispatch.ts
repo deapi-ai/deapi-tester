@@ -45,6 +45,7 @@ import type {
   VideoUpscalePriceParams,
 } from '@deapi/sdk';
 import { EndpointDefinition, EndpointParam, JsonValue } from './types';
+import { OAI_RAW_REASON } from './oai';
 
 export interface DispatchInput {
   endpoint: EndpointDefinition;
@@ -327,7 +328,13 @@ export const MODELS_LIST_ALL: SdkBinding = bind('client.models.listAll', (c, x) 
 
 // Registry endpoints the SDK has no typed method for (sent with
 // client.http.request), with the reason shown in the inspector.
-export const RAW_ENDPOINTS: Record<string, string> = {};
+export const RAW_ENDPOINTS: Record<string, string> = {
+  'audiofile2txt-sync': 'no SDK method yet for synchronous transcription',
+  'audiosync2txt-price': 'no SDK method yet for synchronous transcription',
+  'oai-models': OAI_RAW_REASON,
+  'oai-chat': OAI_RAW_REASON,
+  'oai-transcriptions': OAI_RAW_REASON,
+};
 
 export type DispatchResult = SdkBinding | { raw: string };
 
