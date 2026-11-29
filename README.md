@@ -35,6 +35,7 @@ A local developer tool for testing [deAPI.ai](https://deapi.ai) endpoints — un
 - **Webhooks** - Optional webhook fields on every job; deliveries verified with the SDK and listed in Settings
 - **Account & Keys** - Account, usage, payments and API key endpoints (admin keys)
 - **Synchronous Transcription** - Fast transcription for short audio clips: the transcript comes back in the response, no job to track (limited availability)
+- **Web Search** - Web search and page contents in the response, with each page's status and the charged cost, plus free price quotes (limited availability)
 - **OpenAI-compatible API** - Chat completions (with and without streaming) and transcription on the OpenAI-compatible base URL, with a cost check of `usage.cost` against `X-DeAPI-Cost`
 
 ## Tech Stack
@@ -186,6 +187,10 @@ ingress:
 
 **Transcription → Audio File to Text (sync)** sends `POST /audio/transcriptions/sync`: fast transcription for short audio clips (currently up to 60 s, see [docs.deapi.ai](https://docs.deapi.ai)). The transcript and the charged `price` are in the response, so the row completes at once. Timestamps are optional (segment or word level). A clip over the limit gets a `422` on `source_file` whose message states the current limit; use **Audio File to Text** for longer audio. **Sync Transcription Price by Duration** quotes by length alone. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. The model id is typed, not picked: `GET /models` leaves sync transcription models out on purpose (they are served by their own endpoint only), even for accounts that have access.
 
+### Web search
+
+The **Web Search** group sends `POST /web/search` and `POST /web/contents`. Both are synchronous: the results and the charged `cost` come back in the response, the row completes at once and its panel lists each page with its `status` (and `reason`, when the API gives one). On **Web Contents** pages that are not `ok` are not charged, and one failed URL does not fail the call. **Check Price** quotes either call for free with the same body (`/web/search/price`, `/web/contents/price`). Web search is in limited availability: accounts without it get a 404. The installed SDK has no web methods yet, so both go through `client.http.request`.
+
 ### OpenAI-compatible API
 
 The **OpenAI-compatible** group calls the OpenAI-compatible API with the active profile's token. Its base URL is a profile setting (**Settings → edit profile → OpenAI-compatible URL**); the Production profile uses `https://oai.deapi.ai/v1`, and a profile without one cannot use these endpoints. There is no SDK method for this API, so they always go through the SDK's low-level `client.http.request` (recorded like every other call).
@@ -287,6 +292,7 @@ deapi-tester/
 │       ├── realtime-hub.ts       # Server-side SDK Realtime session, fanned out to /api/events
 │       ├── sdk-dispatch.ts       # Registry endpoint -> typed SDK method (sdk transport)
 │       ├── oai.ts                # OpenAI-compatible endpoints: chat body, SSE reading, cost check
+│       ├── web.ts                # Web search / contents: form -> body, per-page results
 │       ├── proxy-sdk.ts          # Run a typed SDK call, report request/response/SDK error
 │       ├── webhook-storage.ts    # Received webhook deliveries (data/webhooks.json)
 │       ├── config.ts             # Configuration management

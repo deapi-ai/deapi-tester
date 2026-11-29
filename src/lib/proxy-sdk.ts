@@ -225,7 +225,8 @@ export function outcomeFromRawBody(body: JsonValue, status: number, headers: Rec
     outcome.quote = { amount: price, isEstimated: (data.is_estimated ?? top.is_estimated) === true };
   }
   outcome.resultUrl = str(data.result_url);
-  outcome.costCredits = num(data.cost_credits) ?? price ?? num(data.balance);
+  // Synchronous web calls report the charge as a top-level `cost`.
+  outcome.costCredits = num(data.cost_credits) ?? price ?? num(data.balance) ?? num(top.cost);
   return outcome;
 }
 

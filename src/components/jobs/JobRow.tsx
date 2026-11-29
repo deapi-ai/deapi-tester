@@ -16,6 +16,7 @@ import { useSettings } from '@/components/SettingsContext';
 import { JobTranscription } from '@/components/jobs/JobTranscription';
 import { JobVideoDescription } from '@/components/jobs/JobVideoDescription';
 import { JobPromptBoost } from '@/components/jobs/JobPromptBoost';
+import { JobWebResults } from '@/components/jobs/JobWebResults';
 import { JobSdkInfo } from '@/components/jobs/JobSdkInfo';
 import { resultMediaUrl } from '@/lib/result-url';
 
@@ -466,6 +467,10 @@ export function JobRow({
       ) : (
         <JobTranscription job={job} resultUrl={resultUrl} />
       )}
+
+      {/* Web search / contents: each page with its status and the charged cost
+          (self-hiding for every other job). */}
+      <JobWebResults job={job} />
 
       {/* Inline prompt-boost result — opened from the row's "boosted" chip, so
           it costs no vertical space until asked for. */}

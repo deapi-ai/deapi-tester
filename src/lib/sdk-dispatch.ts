@@ -331,6 +331,8 @@ export const MODELS_LIST_ALL: SdkBinding = bind('client.models.listAll', (c, x) 
 export const RAW_ENDPOINTS: Record<string, string> = {
   'audiofile2txt-sync': 'no SDK method yet for synchronous transcription',
   'audiosync2txt-price': 'no SDK method yet for synchronous transcription',
+  'web-search': 'no web methods in the installed SDK version',
+  'web-contents': 'no web methods in the installed SDK version',
   'oai-models': OAI_RAW_REASON,
   'oai-chat': OAI_RAW_REASON,
   'oai-transcriptions': OAI_RAW_REASON,

@@ -13,6 +13,7 @@ import { INLINE_BOOST_FIELD, enhancementTypeForPath, supportsInlineBoost } from 
 import { MODELS_LIST_ALL, DispatchInput, sdkBinding } from './sdk-dispatch';
 import { asJson, CallOutcome, outcomeFromRawBody, outcomeFromRawCall, sendViaSdk } from './proxy-sdk';
 import { dropEmptyFormFields, OAI_CHAT_ENDPOINT, OAI_RAW_REASON, oaiChatBody, readOaiResponse } from './oai';
+import { webBody } from './web';
 import { ApiTransport, Job, JsonValue, SdkCallInfo, SdkRuntime, UploadedFile } from './types';
 
 export interface FileEntry {
@@ -278,6 +279,14 @@ export async function runProxyRequest(
       const chatBody = oaiChatBody(params);
       for (const key of Object.keys(params)) delete params[key];
       Object.assign(params, chatBody);
+    }
+    // Web search / contents: the flat form becomes the API body (`include`,
+    // URL and domain lists). Done here, so the request, its estimate and a
+    // Check Price all send the same body.
+    const webPayload = webBody(endpoint.id, params);
+    if (webPayload) {
+      for (const key of Object.keys(params)) delete params[key];
+      Object.assign(params, webPayload);
     }
 
     if (endpoint.contentType === 'multipart' && formData) {

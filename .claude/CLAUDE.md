@@ -48,6 +48,7 @@ deapi-tester/
 │   │   ├── credentials-policy.ts       # Who gets the token for browser mode (self-checked)
 │   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
 │   │   ├── oai.ts                      # OpenAI-compatible endpoints (`api: 'oai'`): chat body, SSE, cost check
+│   │   ├── web.ts                      # Web search / contents: form -> body, per-page results (JobWebResults)
 │   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
 │   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
 │   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile

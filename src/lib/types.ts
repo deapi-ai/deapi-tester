@@ -95,6 +95,7 @@ export type EndpointGroup =
   | 'embeddings'
   | 'prompt-enhancement'
   | 'utility'
+  | 'web'
   | 'oai'
   | 'account';
 
