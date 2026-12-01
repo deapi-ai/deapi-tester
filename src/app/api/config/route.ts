@@ -8,13 +8,11 @@ import {
   duplicateProfile,
   deleteProfile,
 } from '@/lib/config';
+import { maskSecret } from '@/lib/sdk-traffic';
 import { AppConfigFull, ConfigProfile } from '@/lib/types';
 
-// Mask token for response
-function maskToken(token: string): string {
-  if (!token) return '';
-  return '***' + token.slice(-4);
-}
+// Mask a secret for the response (`***` + last 4 of a long value only).
+const maskToken = maskSecret;
 
 type MaskedProfile = ConfigProfile & { hasToken: boolean; hasWebhookSecret: boolean; hasClientId: boolean };
 

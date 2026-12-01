@@ -5,10 +5,10 @@
 // The Client ID is masked (the channel shows it as a pattern); the rest is not
 // secret: WebSocket server, public app key, event name, auth endpoint.
 import type { WebSocketConfig } from '@deapi/sdk';
-import { DeapiSession, errorMessage, httpStatusOf, isHttpError, typedErrorMessage } from './sdk-traffic';
+import { DeapiSession, errorMessage, httpStatusOf, isHttpError, maskSecret, typedErrorMessage } from './sdk-traffic';
 
 export interface DiscoveredRealtime {
-  clientId: string; // masked: ***1234
+  clientId: string; // masked: *** (+ last 4 of a long id)
   channel: string; // e.g. private-client.{client_id}
   event: string;
   authEndpoint: string | null;
@@ -25,7 +25,6 @@ export interface DiscoveredRealtime {
   url: string; // wss://host[:port], computed by the SDK
 }
 
-const maskId = (id: string) => (id ? `***${id.slice(-4)}` : '');
 
 const originOf = (url: string): string | null => {
   try {
@@ -42,7 +41,7 @@ export function maskWebsocketConfig(config: WebSocketConfig, apiBaseUrl?: string
   const announced = config.auth_endpoint;
   const ignored = !!announced && !!apiOrigin && originOf(announced) !== apiOrigin;
   return {
-    clientId: maskId(id),
+    clientId: maskSecret(id),
     channel: id ? config.channel.split(id).join('{client_id}') : config.channel,
     event: config.event,
     authEndpoint: announced,

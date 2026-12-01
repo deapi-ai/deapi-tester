@@ -71,11 +71,18 @@ function formatFileSize(bytes: number): string {
 // Readable FormData representation for logs: text fields verbatim, files as
 // "[File: name, 12.3KB]", repeated keys collected into arrays.
 // Request fields that are secrets: never stored or shown in clear (history,
-// inspector, proxy responses) — only `***` + the last 4 characters.
+// inspector, proxy responses) — only `***` (+ the last 4 of a long value).
 const SECRET_FIELDS = new Set(['webhook_secret']);
 
+// The last 4 characters identify a long value (API token, webhook secret, a
+// UUID Client ID) without giving it away; a short one (e.g. a numeric Client
+// ID) would be shown whole, so it is masked completely.
+const MIN_LENGTH_TO_SHOW_TAIL = 16;
+
 export function maskSecret(value: string): string {
-  return value ? `***${value.slice(-4)}` : '';
+  if (!value) return '';
+  if (value.startsWith('***')) return value; // already masked (idempotent)
+  return value.length >= MIN_LENGTH_TO_SHOW_TAIL ? `***${value.slice(-4)}` : '***';
 }
 
 // Copy of a logged body / params object with its secret fields masked.
@@ -90,7 +97,7 @@ export function maskSecretFields<T extends JsonValue>(value: T): T {
 
 // The realtime Client ID (GET /websocket's `client_id`, the private channel
 // `private-client.<id>`) is never recorded or shown in clear either: history
-// rows, the inspector and proxy responses get `***` + last 4 for client_id and
+// rows, the inspector and proxy responses get `***` (+ last 4 of a long id) for client_id and
 // `private-client.***` for the channel, in both "SDK runs on" modes (the
 // in-page recorder is this same code). The SDK itself still receives the real
 // response.

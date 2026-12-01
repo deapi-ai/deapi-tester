@@ -395,7 +395,7 @@ await check('masking: raw text keeps its form, ids masked everywhere', async () 
   const text = `{"client_id": "${WS_ID}", "channel":"private-client.${WS_ID}", "note":"id ${WS_ID}", "count": 12345678}`;
   const masked = maskRealtimeIds(text);
   assert.equal(masked, `{"client_id": "***${WS_ID.slice(-4)}", "channel":"private-client.***", "note":"id ***${WS_ID.slice(-4)}", "count": 12345678}`);
-  assert.equal(maskRealtimeIds('{"client_id":42}'), '{"client_id":"***42"}');
+  assert.equal(maskRealtimeIds('{"client_id":42}'), '{"client_id":"***"}'); // a short id is never shown
   assert.equal(maskRealtimeIds('channel_name=private-client.abc-123&socket_id=1.2'), 'channel_name=private-client.***&socket_id=1.2');
   assert.equal(maskRealtimeIds(masked), masked); // idempotent
 });
@@ -691,6 +691,26 @@ await check('registry: the chat form suggests no reasoning effort; sync transcri
   assert.doesNotMatch(JSON.stringify(sync), /limited availability|beta/i);
   const secret = JSON.stringify(getEndpointById('txt2img').params.find((p) => p.name === 'webhook_secret'));
   assert.doesNotMatch(secret, /\d+\s*-\s*\d+ char/); // lengths are the API's
+});
+
+await check('masking: a short secret or Client ID is hidden completely, a long one shows its last 4', async () => {
+  const { maskSecret, maskRealtimeIds, maskRealtimeIdsDeep } = await import(pathToFileURL('src/lib/sdk-traffic.ts').href);
+  const { maskWebsocketConfig } = await import(pathToFileURL('src/lib/websocket-discovery.ts').href);
+  assert.equal(maskSecret(''), '');
+  assert.equal(maskSecret('42'), '***');
+  assert.equal(maskSecret('123456789012345'), '***');
+  assert.equal(maskSecret('1234567890123456'), '***3456');
+  const short = maskWebsocketConfig({
+    client_id: '42',
+    channel: 'private-client.42',
+    event: 'request.status.updated',
+    auth_endpoint: null,
+    connection: { protocol: 'pusher', key: 'k', host: 'ws.example.com', port: 443, tls: true, url: 'wss://ws.example.com' },
+  });
+  assert.equal(short.clientId, '***');
+  assert.equal(short.channel, 'private-client.{client_id}');
+  assert.equal(maskRealtimeIdsDeep({ data: { client_id: 42 } }).data.client_id, '***');
+  assert.equal(maskRealtimeIds('{"client_id": "12", "channel": "private-client.12"}'), '{"client_id": "***", "channel": "private-client.***"}');
 });
 
 await check('websocket-config: an auth endpoint on another origin is shown as ignored', async () => {
