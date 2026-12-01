@@ -45,8 +45,8 @@ export async function POST(request: Request) {
         runtime: 'server',
       },
       serverStore,
-      ({ fillModelDefaults, apiUrl }) =>
-        getDeapiSession({ apiUrl: apiUrl ?? config.apiUrl, apiToken: config.apiToken, fillModelDefaults })
+      ({ fillModelDefaults, apiUrl, oaiUrl }) =>
+        getDeapiSession({ apiUrl: apiUrl ?? config.apiUrl, apiToken: config.apiToken, fillModelDefaults, oaiUrl })
     );
     return NextResponse.json(result.body, { status: result.status });
   } catch (error) {

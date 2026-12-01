@@ -13,7 +13,7 @@
 // Credentials come from /api/browser-credentials (local requests only, never
 // cached by the browser) and live in this module's closures only: never in
 // React state, storage or logs.
-import { DeapiClient, type JobResult } from '@deapi/sdk';
+import { DeapiClient, ModelCardCache, type JobResult } from '@deapi/sdk';
 import { checkProfile, DeapiSession, errorMessage, resolveSdkBase, TrafficRecorder } from './sdk-traffic';
 import { JobStore, proxyInputFromFormData, proxyInputFromJson, runProxyRequest } from './request-engine';
 import { balanceCore, jobStatusCore } from './route-core';
@@ -126,6 +126,8 @@ async function browserCredentials(): Promise<BrowserSdkCredentials | null> {
 const unrecordedFetch = (): Promise<Response> =>
   Promise.reject(new Error('[deapi-tester] in-page base SDK client used without a recorder'));
 const baseClients = new Map<string, DeapiClient>();
+// One model catalogue cache for every in-page client (see lib/deapi-sdk).
+const modelCards = new ModelCardCache();
 
 function baseClient(creds: BrowserSdkCredentials, baseUrl: string, fillModelDefaults: boolean): DeapiClient {
   const key = JSON.stringify([creds.apiUrl.trim(), creds.apiToken.trim(), fillModelDefaults]);
@@ -137,6 +139,7 @@ function baseClient(creds: BrowserSdkCredentials, baseUrl: string, fillModelDefa
       fillModelDefaults,
       maxRetries: 0,
       fetch: unrecordedFetch,
+      modelCache: modelCards,
       // Local tool, the user's own key: the documented bring-your-own-key case.
       dangerouslyAllowBrowser: true,
       logger: { warn: (message: string) => console.warn(`[deapi-tester] ${message}`) },
@@ -147,11 +150,13 @@ function baseClient(creds: BrowserSdkCredentials, baseUrl: string, fillModelDefa
   return client;
 }
 
-function browserSession(creds: BrowserSdkCredentials, fillModelDefaults: boolean): DeapiSession {
+// `oaiUrl`: the client's `oaiBaseUrl` (client.chat), for the OAI chat calls.
+function browserSession(creds: BrowserSdkCredentials, fillModelDefaults: boolean, oaiUrl?: string): DeapiSession {
   checkProfile(creds.apiUrl, creds.apiToken);
   const { baseUrl, rewriteUrl } = resolveSdkBase(creds.apiUrl);
   const recorder = new TrafficRecorder(rewriteUrl);
-  const client = baseClient(creds, baseUrl, fillModelDefaults).withOptions({ fetch: recorder.fetch });
+  const oaiBaseUrl = oaiUrl?.trim() || undefined;
+  const client = baseClient(creds, baseUrl, fillModelDefaults).withOptions({ fetch: recorder.fetch, oaiBaseUrl });
   return { client, recorder };
 }
 
@@ -204,7 +209,8 @@ async function proxyHandler(creds: BrowserSdkCredentials, init?: RequestInit): P
       runtime: 'browser',
     },
     browserStore,
-    ({ fillModelDefaults, apiUrl }) => browserSession({ ...creds, apiUrl: apiUrl ?? creds.apiUrl }, fillModelDefaults)
+    ({ fillModelDefaults, apiUrl, oaiUrl }) =>
+      browserSession({ ...creds, apiUrl: apiUrl ?? creds.apiUrl }, fillModelDefaults, oaiUrl)
   );
   return respond(result.body, result.status);
 }

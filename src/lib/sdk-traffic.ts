@@ -8,7 +8,7 @@
 //
 // Server-only additions (AsyncLocalStorage routing, shared clients) live in
 // lib/deapi-sdk.ts; the in-page runtime in lib/browser-sdk.ts.
-import type { DeapiClient, FetchLike } from '@deapi/sdk';
+import { formatErrorDetail, parseRetryAfter, type DeapiClient, type FetchLike } from '@deapi/sdk';
 import { JsonValue, SdkErrorInfo } from './types';
 
 // The SDK takes the API ORIGIN and adds this prefix itself; tester profiles
@@ -345,14 +345,74 @@ export function parseResponseText(response: RecordedResponse): JsonValue {
 }
 
 // The tester's error message convention: body.error, then body.message, then
-// "HTTP <status>". (The SDK prefers `message`; the UI has always shown `error`.)
-export function apiErrorMessage(body: unknown, status: number): string {
-  if (body && typeof body === 'object' && !Array.isArray(body)) {
-    const { error, message } = body as Record<string, unknown>;
-    if (typeof error === 'string' && error) return error;
-    if (typeof message === 'string' && message) return message;
+// "HTTP <status>" (the SDK prefers `message`; the UI has always shown `error`),
+// with the additions of apiErrorText.
+export function apiErrorMessage(body: unknown, status: number, headers?: Record<string, string>): string {
+  return apiErrorText({ status, body: body && typeof body === 'object' && !Array.isArray(body) ? (body as Obj) : {}, headers });
+}
+
+// ── API error text ──────────────────────────────────────────────
+// One message for an API error, the same in both transports (built from the
+// SDK's typed error or from the raw body + headers):
+//   - every field error the API listed, not only the first (the API's own 422
+//     message names one; the SDK's DeapiError.detail format);
+//   - 429: the wait the server asked for. The SDK throws a 429 whose
+//     Retry-After is longer than `maxRetryAfter` at once (RateLimitError), and
+//     the tester makes one attempt anyway, so the message says when to retry;
+//   - 410 model_retired: the replacement model (or that there is none).
+
+type Obj = Record<string, unknown>;
+const isObject = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+// `errors` of an API error body as field -> messages (`_` for a bare list).
+function fieldErrors(errors: unknown): Record<string, string[]> {
+  if (Array.isArray(errors)) return errors.length > 0 ? { _: errors.map(String) } : {};
+  if (!isObject(errors)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [field, value] of Object.entries(errors)) {
+    out[field] = Array.isArray(value) ? value.map(String) : [String(value)];
   }
-  return `HTTP ${status}`;
+  return out;
+}
+
+export interface ApiErrorFacts {
+  status: number;
+  body: Obj;
+  // Seconds from the SDK's RateLimitError, else read from the headers.
+  retryAfter?: number;
+  headers?: Record<string, string>;
+  // Message to use when the body has none.
+  fallback?: string;
+}
+
+function retryAfterSeconds(facts: ApiErrorFacts): number | undefined {
+  if (typeof facts.retryAfter === 'number' && facts.retryAfter > 0) return facts.retryAfter;
+  const header = Object.entries(facts.headers ?? {}).find(([k]) => k.toLowerCase() === 'retry-after')?.[1];
+  const seconds = header ? parseRetryAfter(header) : 0;
+  return seconds > 0 ? seconds : undefined;
+}
+
+export function apiErrorText(facts: ApiErrorFacts): string {
+  const { status, body } = facts;
+  const nested = isObject(body.error) ? body.error : undefined;
+  // The tester's convention: body.error, then body.message (then an OpenAI-style
+  // nested error.message).
+  const message =
+    nonEmpty(body.error) ?? nonEmpty(body.message) ?? nonEmpty(nested?.message) ?? facts.fallback ?? `HTTP ${status}`;
+  let text = formatErrorDetail(message, fieldErrors(body.errors));
+
+  const code = nonEmpty(body.code) ?? nonEmpty(body.error_code) ?? nonEmpty(nested?.code);
+  if (status === 410 && (code === 'model_retired' || 'retired_at' in body)) {
+    const replacement = nonEmpty(body.replacement);
+    text += replacement ? ` Replacement model: ${replacement}.` : ' There is no replacement model.';
+  }
+  if (status === 429) {
+    const wait = retryAfterSeconds(facts);
+    const retry = wait !== undefined ? ` Retry in ${Math.ceil(wait)} s.` : ' Retry later.';
+    text = `Rate limited (HTTP 429): ${text}${/[.!?]$/.test(text) ? '' : '.'}${retry}`;
+  }
+  return text;
 }
 
 // ── SDK errors, duck-typed ──────────────────────────────────────
@@ -410,13 +470,33 @@ export function errorMessage(error: unknown): string {
   return typeof error === 'string' && error ? error : 'Error';
 }
 
-// Message of an SDK HTTP error by the tester's convention: the body's `error`,
-// then its `message`, then the SDK's own message.
+// Message of an SDK HTTP error by the tester's convention (see apiErrorText):
+// the body's `error`, then its `message`, then the SDK's own message, with
+// every field error, the 429 wait and a retired model's replacement.
 export function typedErrorMessage(error: unknown): string {
-  const body = errorBodyOf(error);
-  if (typeof body.error === 'string' && body.error) return body.error;
-  if (typeof body.message === 'string' && body.message) return body.message;
-  return errorMessage(error);
+  const status = httpStatusOf(error);
+  if (status === undefined) return errorMessage(error);
+  const retryAfter = (error as { retryAfter?: unknown }).retryAfter;
+  return apiErrorText({
+    status,
+    body: errorBodyOf(error),
+    retryAfter: typeof retryAfter === 'number' ? retryAfter : undefined,
+    headers: errorHeadersOf(error),
+    fallback: errorMessage(error),
+  });
+}
+
+// A request that got no HTTP response: network error, timeout, abort.
+export function isTransportError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === 'NetworkError' || error.name === 'AbortError' || error.name === 'TimeoutError';
+}
+
+// The SDK refused the call itself, before sending anything (its own
+// validation: an id or path that could reach another endpoint, a secret
+// without a webhook URL, ...). Neither an API answer nor a transport failure.
+export function isLocalSdkError(error: unknown): boolean {
+  return httpStatusOf(error) === undefined && !isTransportError(error);
 }
 
 // Inspector view of an error thrown by an SDK call. `local` = the SDK rejected

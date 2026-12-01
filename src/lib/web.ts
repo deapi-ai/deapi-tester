@@ -4,10 +4,10 @@
 //
 // Both are synchronous: the results and the charged `cost` are in the
 // response, so a row completes at once (like the sync transcription form).
-// The installed SDK has no web methods yet, so the endpoints are sent with
-// client.http.request (RAW_ENDPOINTS). This module turns the flat form into
-// the API body — the request and its quote take the same body — and reads the
-// per-page results for the row's panel.
+// The sdk transport sends them with client.web.search / contents (and their
+// searchPrice / contentsPrice quotes). This module turns the flat form into
+// the API body — the request and its quote take the same body, in either
+// transport — and reads the per-page results for the row's panel.
 import type { JsonValue } from './types';
 
 export const WEB_SEARCH_ENDPOINT = 'web-search';

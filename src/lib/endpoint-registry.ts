@@ -1,3 +1,4 @@
+import { SYNC_TRANSCRIPTION_MODEL } from '@deapi/sdk';
 import { EndpointDefinition, EndpointGroupMeta, EndpointParam, Job } from './types';
 import { ENHANCEMENT_TYPE_OPTIONS } from './prompt-enhancement';
 
@@ -125,17 +126,21 @@ const modelSelectParam = (): EndpointParam => ({
 });
 
 // Model of the synchronous transcription endpoints: typed, because GET /models
-// never lists sync transcription models (see the endpoints below).
+// never lists sync transcription models (see the endpoints below). Prefilled
+// with the SDK's default model id (SYNC_TRANSCRIPTION_MODEL), which is what the
+// SDK sends when the field is left empty.
 const syncModelParam = (): EndpointParam => ({
   name: 'model',
   label: 'Model',
   type: 'text',
   required: true,
-  description: 'Sync transcription model id. It is not in the model list (the API leaves sync models out), so type it.',
+  default: SYNC_TRANSCRIPTION_MODEL,
+  description: 'Sync transcription model id (the SDK default is prefilled). It is not in the model list: the API leaves sync models out.',
 });
 
-// Webhook fields of a job endpoint. Both optional; the API (and the SDK, which
-// checks them before sending) require an https URL and a 32-255 char secret.
+// Webhook fields of a job endpoint. Both optional. The SDK refuses a secret
+// without a URL, or a URL that is not https, before sending; every other rule
+// (the secret's length, ...) is the API's (a 422 states it).
 const webhookParams = (): EndpointParam[] => [
   {
     name: 'webhook_url',
@@ -151,8 +156,8 @@ const webhookParams = (): EndpointParam[] => [
     label: 'Webhook Secret',
     type: 'text',
     required: false,
-    placeholder: '32-255 characters',
-    description: 'Signs this job\'s webhook deliveries (requires Webhook URL). Set the same value as the profile\'s webhook secret to verify them here.',
+    placeholder: 'A long random string',
+    description: 'Signs this job\'s webhook deliveries (requires Webhook URL; the API states its length rules). Set the same value as the profile\'s webhook secret to verify them here.',
   },
 ];
 
@@ -300,7 +305,7 @@ const transcriptionParams = (opts?: { urlSource?: boolean }): EndpointParam[] =>
     type: 'boolean',
     required: false,
     default: false,
-    description: 'Return times for each unit. Implied when Diarize is on.',
+    description: 'Return times for each unit. Diarize or a Timestamp Level turns it on (the SDK sends include_ts: true).',
   },
   {
     name: 'ts_level',
@@ -1088,8 +1093,9 @@ const REGISTRY: EndpointDefinition[] = [
   // transcript (and the charged `price`) come back in the response itself, so
   // there is no job to track. The length / size limits are the API's and may
   // change: a clip over them gets a 422 on `source_file` that states the
-  // current limit — longer audio goes to Audio File to Text. Limited
-  // availability: accounts without access get a 404 or a 422 on `model`.
+  // current limit — longer audio goes to Audio File to Text. A 404, or a 422 on
+  // `model`, means fast transcription is not available for the request (the
+  // proxy adds that to the API's message).
   //
   // The model is typed, not picked: GET /models leaves sync transcription
   // models out on purpose (they are served by this endpoint only), even for
@@ -1101,7 +1107,7 @@ const REGISTRY: EndpointDefinition[] = [
     method: 'POST',
     path: '/audio/transcriptions/sync',
     description:
-      'Fast transcription for short audio clips: the transcript is in the response (no job, no polling). Longer audio gets a 422 stating the limit — use Audio File to Text. Limited availability: without access 404 or 422 on model.',
+      'Fast transcription for short audio clips: the transcript is in the response (no job, no polling). Longer audio gets a 422 stating the limit — use Audio File to Text.',
     contentType: 'multipart',
     isAsync: false,
     hasPriceCalc: true,
@@ -1138,7 +1144,7 @@ const REGISTRY: EndpointDefinition[] = [
         ],
         optionsFromModel: 'timestamp_levels',
         visibleWhen: [{ field: 'include_ts', values: ['true'] }],
-        description: 'Word = one segment for the clip with per-word times. Sent only with timestamps.',
+        description: 'Word = one segment for the clip with per-word times. Sent only with timestamps (a level always means include_ts: true).',
       },
     ],
   },
@@ -1541,8 +1547,8 @@ const REGISTRY: EndpointDefinition[] = [
   // Synchronous: results and the charged `cost` are in the response, so the
   // row completes at once and its panel lists each page with its status
   // (lib/web.ts builds the body from these flat fields). Both have a free
-  // quote (Check Price) that takes the same body. Limited availability:
-  // accounts without web search get a 404.
+  // quote (Check Price) that takes the same body. Beta: accounts without web
+  // search get a 404.
   {
     id: 'web-search',
     name: 'Web Search',
@@ -1550,7 +1556,7 @@ const REGISTRY: EndpointDefinition[] = [
     method: 'POST',
     path: '/web/search',
     description:
-      'Ranked web results in the response, optionally with each page\'s text, excerpts and summary. Charged only for a completed call; accounts without web search get 404.',
+      'Beta. Ranked web results in the response, optionally with each page\'s text, excerpts and summary. Charged only for a completed call; accounts without web search get 404.',
     contentType: 'json',
     isAsync: false,
     hasPriceCalc: true,
@@ -1701,7 +1707,7 @@ const REGISTRY: EndpointDefinition[] = [
     method: 'POST',
     path: '/web/contents',
     description:
-      'Read known pages: text, excerpts and/or summary per URL, in order. Each page has a status; pages that are not ok are not charged. Accounts without web search get 404.',
+      'Beta. Read known pages: text, excerpts and/or summary per URL, in order. Each page has a status; pages that are not ok are not charged. Accounts without web search get 404.',
     contentType: 'json',
     isAsync: false,
     hasPriceCalc: true,
@@ -1848,7 +1854,9 @@ const REGISTRY: EndpointDefinition[] = [
         label: 'Reasoning Effort',
         type: 'select',
         required: false,
-        default: 'none',
+        // No default: left on "Select...", nothing is sent and the model uses
+        // its own default. Models take different subsets (a value the model
+        // does not take is a 400 `unsupported_value` that lists the ones it does).
         options: [
           { value: 'none', label: 'none' },
           { value: 'minimal', label: 'minimal' },
@@ -1858,7 +1866,7 @@ const REGISTRY: EndpointDefinition[] = [
           { value: 'xhigh', label: 'xhigh' },
           { value: 'max', label: 'max' },
         ],
-        description: 'none keeps a test cheap. Some models take only some values (400 lists them).',
+        description: 'Not selected = the model\'s default. none or a low value keeps a test cheap on most models; a value the model does not take gets a 400 that lists the ones it does.',
       },
       {
         name: 'stream',

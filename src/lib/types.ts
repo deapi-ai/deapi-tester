@@ -77,8 +77,9 @@ export interface EndpointDefinition {
   // checks: the figure is a quote and nothing was charged.
   priceOnly?: boolean;
   // 'oai' = the OpenAI-compatible API: `path` is relative to the profile's
-  // `oaiUrl` (e.g. https://oai.deapi.ai/v1), not to its `apiUrl`. No SDK method
-  // exists for it: always sent with client.http.request (lib/oai.ts).
+  // `oaiUrl` (e.g. https://oai.deapi.ai/v1), not to its `apiUrl`. Chat and its
+  // model list use client.chat (the client's `oaiBaseUrl`); transcription has no
+  // SDK method and is sent with client.http.request (lib/oai.ts).
   api?: 'oai';
   params: EndpointParam[];
 }
@@ -172,7 +173,8 @@ export interface Job {
 
 // ── deAPI SDK transport ──────────────────────────────────────
 // `sdk`: each registry endpoint is sent through its typed SDK method
-// (client.images.generate, ...). `raw`: the generic client.http.request proxy.
+// (client.images.generate, ...). `raw`: the generic proxy (client.request(),
+// client.http.request for a multipart body).
 export type ApiTransport = 'sdk' | 'raw';
 
 // Where the deAPI SDK runs: on the Next.js server (default) or in the page
@@ -203,7 +205,8 @@ export interface SdkCallInfo {
   // Where the SDK ran (absent on older jobs = server).
   runtime?: SdkRuntime;
   // The SDK method that was called, e.g. "client.images.generate", or
-  // "client.http.request" for the generic proxy / endpoints without a typed method.
+  // "client.request" / "client.http.request" for the generic proxy / endpoints
+  // without a typed method.
   method: string;
   // Why no typed method was used (raw transport, or no SDK method for the endpoint).
   rawReason?: string;
@@ -238,7 +241,7 @@ export interface ConfigProfile {
   // WebSocket (Pusher/soketi) realtime config — per environment. Non-secret,
   // so these are safe to expose to the client (the API token is NOT).
   wsEnabled?: boolean;             // use WebSocket as the primary status source
-  wsKey?: string;                  // Pusher app key, e.g. "depin-api-prod-key"
+  wsKey?: string;                  // Pusher app key override (empty = discovered)
   wsHost?: string;                 // e.g. "soketi.deapi.ai"
   wsPort?: number;                 // e.g. 443
   wsForceTLS?: boolean;            // wss

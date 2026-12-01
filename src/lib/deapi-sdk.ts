@@ -15,7 +15,7 @@
 // The isomorphic part (recorder, masking, errors) is lib/sdk-traffic.ts.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { DeapiClient, DeapiError, type FetchLike } from '@deapi/sdk';
+import { DeapiClient, DeapiError, ModelCardCache, type FetchLike } from '@deapi/sdk';
 import { checkProfile, DeapiSession, resolveSdkBase, TrafficRecorder } from './sdk-traffic';
 
 // Everything isomorphic (recorder, masking, error helpers, ...) is re-exported,
@@ -51,7 +51,14 @@ export interface CreateClientOptions {
   // hub, which authorizes a channel on every reconnect) passes false so the
   // recorder does not grow; URLs are still rewritten for non-standard profiles.
   record?: boolean;
+  // The profile's OpenAI-compatible URL: the client's `oaiBaseUrl` (client.chat).
+  oaiUrl?: string;
 }
+
+// One model catalogue cache for every server client (shared clients, one-off
+// checks, both fillModelDefaults settings): each key's catalogue is fetched
+// once, not once per client. Keyed by an HMAC of the key and base URL.
+const modelCards = new ModelCardCache();
 
 // Throws a readable Error for a bad profile (empty token, malformed API URL).
 // A dedicated client with its own recorder (one-off checks such as
@@ -72,6 +79,8 @@ function buildClient(options: CreateClientOptions, baseUrl: string, fetchImpl: F
     maxRetries: options.maxRetries === 'sdk-default' ? undefined : (options.maxRetries ?? 0),
     timeout: options.timeout,
     fetch: fetchImpl,
+    modelCache: modelCards,
+    ...(options.oaiUrl?.trim() ? { oaiBaseUrl: options.oaiUrl.trim() } : {}),
     logger: {
       warn: (message: string, ...args: unknown[]) => console.warn(`[deapi-tester] ${message}`, ...args),
     },
@@ -105,6 +114,7 @@ const sharedClients = (globalForClients.__deapiTesterClients ??= new Map<string,
 // Drop every shared client (profile or settings changed).
 export function invalidateDeapiClients(): void {
   sharedClients.clear();
+  modelCards.clear();
 }
 
 function sharedKey(options: CreateClientOptions): string {
@@ -117,6 +127,7 @@ function sharedKey(options: CreateClientOptions): string {
         options.fillModelDefaults ?? false,
         options.maxRetries ?? 0,
         options.timeout ?? null,
+        options.oaiUrl?.trim() ?? '',
       ])
     )
     .digest('hex');

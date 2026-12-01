@@ -39,14 +39,14 @@ export function RealtimeDiscovery({ profileId, overrides }: RealtimeDiscoveryPro
     void load();
   }, [load]);
 
-  const row = (label: string, value: string, overridden = false) => (
+  const row = (label: string, value: string, overridden = false, tag = 'overridden') => (
     <div className="contents">
       <span className="text-[var(--muted)]">{label}</span>
       <span className="break-all">
         <span className={`font-mono ${overridden ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text-secondary)]'}`}>
           {value}
         </span>
-        {overridden && <span className="ml-1 text-[10px] text-amber-400">(overridden)</span>}
+        {overridden && <span className="ml-1 text-[10px] text-amber-400">({tag})</span>}
       </span>
     </div>
   );
@@ -72,7 +72,21 @@ export function RealtimeDiscovery({ profileId, overrides }: RealtimeDiscoveryPro
           {row('Channel', data.channel)}
           {row('Server', `${data.host}:${data.port} (${data.tls ? 'TLS' : 'no TLS'})`, overrides.host)}
           {row('App key', data.appKey, overrides.appKey)}
-          {row('Auth', data.authEndpoint ?? '(none announced)', overrides.authUrl)}
+          {row(
+            'Auth',
+            data.authEndpoint ?? '(none announced)',
+            overrides.authUrl || data.authEndpointIgnored,
+            overrides.authUrl ? 'overridden' : 'ignored by the SDK'
+          )}
+          {data.authEndpointIgnored && !overrides.authUrl && (
+            <>
+              <span />
+              <span className="text-[10px] text-amber-400">
+                Not on the API&apos;s origin, so the SDK ignores it and authorizes at{' '}
+                <span className="font-mono">{data.authEndpointUsed}</span>
+              </span>
+            </>
+          )}
         </div>
       )}
       <p className="text-[10px] text-[var(--text-faint)]">

@@ -2,11 +2,13 @@
 // on the server and in the page).
 //
 // OAI is a separate base URL per profile (`oaiUrl`, e.g.
-// https://oai.deapi.ai/v1) that takes the same API token. The SDK has no
-// methods for it, so request-engine sends these endpoints with the SDK's
-// low-level client.http.request on a session built for `oaiUrl` (the recording
-// fetch maps the SDK's "/api/v2" prefix away, see resolveSdkBase). This module
-// only shapes the request body and reads the answer:
+// https://oai.deapi.ai/v1) that takes the same API token. Chat and the model
+// list go through the SDK's client.chat (the client's `oaiBaseUrl`, sdk
+// transport); transcription has no SDK method and, like every OAI endpoint in
+// the raw transport, is sent with the low-level client.http.request on a
+// session built for `oaiUrl` (the recording fetch maps the SDK's "/api/v2"
+// prefix away, see resolveSdkBase). Either way this module shapes the request
+// body and reads the recorded answer:
 //   - chat: form fields -> an OpenAI `messages` body (stream asks for usage);
 //   - a streamed (SSE) answer -> its events, the assembled text and the final
 //     usage chunk;
@@ -24,7 +26,8 @@ const isTrue = (v: unknown) => v === true || v === 'true' || v === '1' || v === 
 export const OAI_CHAT_ENDPOINT = 'oai-chat';
 
 // Why an OAI endpoint has no typed SDK method (inspector + sdk-dispatch).
-export const OAI_RAW_REASON = 'OpenAI-compatible API: no SDK method (client.http.request on the profile OAI URL)';
+export const OAI_RAW_REASON =
+  'OpenAI-compatible transcription: no SDK method (client.http.request on the profile OAI URL)';
 
 // Chat form -> OpenAI chat body. `message` (+ optional `system`) become
 // `messages`; numeric fields typed in the form arrive as strings; empty

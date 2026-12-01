@@ -66,7 +66,7 @@ export function SdkSettings({ apiTransport, sdkFillModelDefaults, sdkRuntime, on
         <p className="text-[11px] text-[var(--text-faint)]">
           {apiTransport === 'sdk'
             ? 'Each endpoint is sent through its typed @deapi/sdk method (client.images.generate, ...): SDK validation, typed errors and model defaults apply.'
-            : 'Every endpoint is sent as-is through the SDK’s low-level client.http.request (exactly the form values).'}
+            : 'Every endpoint is sent as-is through the SDK’s raw client.request() (client.http.request for a multipart body): exactly the form values.'}
         </p>
         <label
           className={`flex items-center gap-2 text-xs ${

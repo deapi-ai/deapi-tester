@@ -5,15 +5,25 @@
 // storage on the server, the history API from the page) and where the SDK
 // session comes from.
 import type { RequestOptions } from '@deapi/sdk';
-import { DeapiSession, describeFormData, errorMessage as errorText, maskSecretFields, RecordedRequest } from './sdk-traffic';
+import {
+  DeapiSession,
+  describeFormData,
+  errorMessage as errorText,
+  isLocalSdkError,
+  maskSecretFields,
+  RecordedCall,
+  RecordedRequest,
+  RecordedResponse,
+  sdkErrorInfo,
+} from './sdk-traffic';
 import { getEndpointById, jobPathOf } from './endpoint-registry';
 import { fetchAllPages, PAGE_LIMIT } from './pagination';
 import { buildPriceFilePayload } from './price-payload';
 import { INLINE_BOOST_FIELD, enhancementTypeForPath, supportsInlineBoost } from './prompt-enhancement';
 import { MODELS_LIST_ALL, DispatchInput, sdkBinding } from './sdk-dispatch';
 import { asJson, CallOutcome, outcomeFromRawBody, outcomeFromRawCall, sendViaSdk } from './proxy-sdk';
-import { dropEmptyFormFields, OAI_CHAT_ENDPOINT, OAI_RAW_REASON, oaiChatBody, readOaiResponse } from './oai';
-import { webBody } from './web';
+import { dropEmptyFormFields, OAI_CHAT_ENDPOINT, oaiChatBody, readOaiResponse } from './oai';
+import { WEB_CONTENTS_ENDPOINT, WEB_SEARCH_ENDPOINT, webBody } from './web';
 import { ApiTransport, Job, JsonValue, SdkCallInfo, SdkRuntime, UploadedFile } from './types';
 
 export interface FileEntry {
@@ -50,8 +60,9 @@ export interface JobStore {
   saveUploads(entries: FileEntry[]): Promise<UploadedFile[] | undefined>;
 }
 
-// `apiUrl` overrides the profile's API URL (the OAI endpoints use `oaiUrl`).
-export type CreateSession = (options: { fillModelDefaults: boolean; apiUrl?: string }) => DeapiSession;
+// `apiUrl` overrides the profile's API URL (the raw OAI endpoints use the OAI
+// URL as their base); `oaiUrl` is the client's `oaiBaseUrl` (client.chat).
+export type CreateSession = (options: { fillModelDefaults: boolean; apiUrl?: string; oaiUrl?: string }) => DeapiSession;
 
 export interface ProxyResult {
   status: number;
@@ -118,6 +129,26 @@ async function fetchInlineBoostPrice(
     console.error('[deapi-tester] Boost price calculation failed:', err);
     return undefined;
   }
+}
+
+// What an error on the synchronous transcription and web endpoints means when
+// the feature is not available for the request (the API answers 404, or 422 on
+// `model` for fast transcription). Added to the API's message.
+const SYNC_TRANSCRIPTION_ENDPOINTS = new Set(['audiofile2txt-sync', 'audiosync2txt-price']);
+const WEB_ENDPOINTS = new Set([WEB_SEARCH_ENDPOINT, WEB_CONTENTS_ENDPOINT]);
+
+function unavailableHint(endpointId: string, status: number, body: JsonValue): string | undefined {
+  if (SYNC_TRANSCRIPTION_ENDPOINTS.has(endpointId)) {
+    const errors = body && typeof body === 'object' && !Array.isArray(body) ? body.errors : undefined;
+    const onModel = !!errors && typeof errors === 'object' && !Array.isArray(errors) && 'model' in errors;
+    if (status === 404 || (status === 422 && onModel)) {
+      return 'Fast transcription is not available for this request; use Audio File to Text.';
+    }
+  }
+  if (WEB_ENDPOINTS.has(endpointId) && status === 404) {
+    return 'Web search (beta) is not available for this account.';
+  }
+  return undefined;
 }
 
 // GET query params as the tester has always sent them: empty values dropped,
@@ -226,7 +257,9 @@ export async function runProxyRequest(
       return await failEarly('API token not configured. Please set your token in settings.', 401);
     }
 
-    // OpenAI-compatible endpoints: another base URL, same token, no SDK method.
+    // OpenAI-compatible endpoints: another base URL, same token. Chat and its
+    // model list have typed SDK methods (client.chat, the client's oaiBaseUrl);
+    // transcription is sent raw with the OAI URL as the base.
     const isOai = endpoint.api === 'oai';
     const oaiUrl = (config.oaiUrl ?? '').trim();
     if (isOai && !oaiUrl) {
@@ -254,12 +287,20 @@ export async function runProxyRequest(
     const url = baseUrl.replace(/\/$/, '') + targetPath;
 
     // All deAPI traffic goes through the SDK (one attempt, raw traffic recorded).
-    // sdk transport: the endpoint's typed SDK method; raw: client.http.request.
+    // sdk transport: the endpoint's typed SDK method; raw: client.request()
+    // (client.http.request for a multipart body or the OAI base).
     const transport = config.apiTransport;
     const fillModelDefaults = !isOai && transport === 'sdk' && config.sdkFillModelDefaults;
+    const typedOai = isOai && transport === 'sdk' && 'call' in sdkBinding(endpoint.id, 'submit');
     let session: DeapiSession;
     try {
-      session = createSession(isOai ? { fillModelDefaults: false, apiUrl: oaiUrl } : { fillModelDefaults });
+      session = createSession(
+        typedOai
+          ? { fillModelDefaults: false, oaiUrl }
+          : isOai
+            ? { fillModelDefaults: false, apiUrl: oaiUrl }
+            : { fillModelDefaults }
+      );
     } catch (err) {
       // A malformed profile API URL: a settings problem, not a server fault.
       return await failEarly(err instanceof Error ? err.message : 'Invalid API configuration', 400);
@@ -509,15 +550,44 @@ export async function runProxyRequest(
     let sentRequest: RecordedRequest | undefined;
 
     // The typed SDK method for this call (sdk transport), or why there is none.
-    const binding = isOai
-      ? { raw: OAI_RAW_REASON }
-      : transport !== 'sdk'
+    const binding =
+      transport !== 'sdk'
         ? { raw: 'raw transport (API transport setting)' }
         : shouldFetchAllPages
           ? endpoint.id === 'models'
             ? MODELS_LIST_ALL
             : { raw: 'tester page walk (no SDK method)' }
           : sdkBinding(endpoint.id, isPriceCalc ? 'price' : 'submit');
+
+    // The SDK refused the call before sending anything (its own validation, e.g.
+    // an id that could reach another endpoint): no HTTP request, no response.
+    const rejectLocally = async (reason: string, info: SdkCallInfo): Promise<ProxyResult> => {
+      const message = `SDK rejected the request before sending: ${reason}`;
+      job.rawRequest = {
+        ...job.rawRequest,
+        headers: {},
+        body: { _not_sent: 'No HTTP request was made.', form_values: job.rawRequest.body },
+      };
+      await store.updateJob(jobId, {
+        rawRequest: job.rawRequest,
+        status: 'failed',
+        error: message,
+        rawResponse: null,
+        sdk: info,
+        completedAt: new Date().toISOString(),
+      });
+      return { status: 400, body: {
+        success: false,
+        jobId,
+        error: message,
+        rawRequest: job.rawRequest,
+        rawResponse: null,
+        sdk: info,
+      } };
+    };
+
+    // The OAI answer to read (SSE, OpenAI error envelope, cost header).
+    let oaiResponse: RecordedResponse | undefined;
 
     try {
       if ('call' in binding) {
@@ -527,33 +597,13 @@ export async function runProxyRequest(
         sentRequest = result.request;
 
         if (!result.outcome) {
-          // The SDK refused the call before sending anything (its own
-          // validation): no HTTP request, no response.
-          const message = `SDK rejected the request before sending: ${result.sdk.error?.message || result.sdk.error?.className || 'Error'}`;
-          sentRequest = {
-            ...job.rawRequest,
-            headers: {},
-            body: { _not_sent: 'No HTTP request was made.', form_values: job.rawRequest.body },
-          };
-          job.rawRequest = sentRequest;
-          await store.updateJob(jobId, {
-            status: 'failed',
-            error: message,
-            rawResponse: null,
-            sdk: sdkInfo,
-            completedAt: new Date().toISOString(),
-          });
-          return { status: 400, body: {
-            success: false,
-            jobId,
-            error: message,
-            rawRequest: job.rawRequest,
-            rawResponse: null,
-            sdk: sdkInfo,
-          } };
+          const rejected = await rejectLocally(result.sdk.error?.message || result.sdk.error?.className || 'Error', sdkInfo);
+          sentRequest = job.rawRequest;
+          return rejected;
         }
 
         outcome = result.outcome;
+        if (isOai) oaiResponse = result.targets[result.targets.length - 1]?.response;
         if (binding === MODELS_LIST_ALL && outcome.ok) {
           // The SDK walked the pages; report its merged (parsed) list.
           const models = Array.isArray(result.value) ? result.value : [];
@@ -597,29 +647,52 @@ export async function runProxyRequest(
             }
           : outcomeFromRawBody(asJson(paged.body), paged.status, {});
       } else {
-        sdkInfo = { transport, method: 'client.http.request', rawReason: binding.raw };
-        // Raw by definition: the outcome is read from the response body. Only a
-        // request that got no HTTP response at all throws (-> outer catch).
-        const call = await recorder.run(() =>
-          client.http.request(endpoint.method, targetPath, { ...sendOptions, signal: controller.signal })
-        );
-        outcome = outcomeFromRawCall(call);
-        // OAI answers: SSE streams and plain text are not JSON, errors are
-        // OpenAI envelopes, and the cost is checked against X-DeAPI-Cost.
-        const oaiResponse = isOai ? call.exchange?.response : undefined;
-        if (oaiResponse) {
-          const reading = readOaiResponse(oaiResponse);
-          outcome = {
-            ...outcome,
-            ok: oaiResponse.status >= 200 && oaiResponse.status < 300 && reading.error === undefined,
-            rawResponse: reading.rawResponse,
-            error: reading.error ?? outcome.error,
-            costCredits: reading.costCredits,
-            requestId: undefined,
-            quote: undefined,
-          };
-          if (!outcome.ok && outcome.error === undefined) outcome.error = `HTTP ${oaiResponse.status}`;
+        // Raw by definition: the outcome is read from the response body. JSON
+        // and GET go through client.request() (the public raw call: its path is
+        // checked, so a path value such as `..` cannot reach another endpoint);
+        // a multipart body (sent as built, field order kept) and the OAI base
+        // use the low-level client.http.request.
+        const lowLevel = isOai || sendOptions.body !== undefined;
+        sdkInfo = { transport, method: lowLevel ? 'client.http.request' : 'client.request', rawReason: binding.raw };
+        let call: RecordedCall<unknown>;
+        try {
+          call = await recorder.run<unknown>(() =>
+            lowLevel
+              ? client.http.request(endpoint.method, targetPath, { ...sendOptions, signal: controller.signal })
+              : client.request(endpoint.method, targetPath, {
+                  json: sendOptions.json,
+                  params: sendOptions.params,
+                  signal: controller.signal,
+                })
+          );
+        } catch (err) {
+          // Only a request that got no HTTP response at all throws: a path the
+          // SDK refuses is answered here, a transport failure in the outer catch.
+          if (!isLocalSdkError(err)) throw err;
+          sdkInfo = { ...sdkInfo, error: sdkErrorInfo(err, true) };
+          const rejected = await rejectLocally(errorText(err), { ...sdkInfo, runtime: settings.runtime });
+          sentRequest = job.rawRequest;
+          return rejected;
         }
+        outcome = outcomeFromRawCall(call);
+        if (isOai) oaiResponse = call.exchange?.response;
+      }
+
+      // OAI answers: SSE streams and plain text are not JSON, errors are OpenAI
+      // envelopes (shown in full: code and message), and the cost is checked
+      // against X-DeAPI-Cost.
+      if (oaiResponse) {
+        const reading = readOaiResponse(oaiResponse);
+        outcome = {
+          ...outcome,
+          ok: oaiResponse.status >= 200 && oaiResponse.status < 300 && reading.error === undefined,
+          rawResponse: reading.rawResponse,
+          error: reading.error ?? outcome.error,
+          costCredits: reading.costCredits,
+          requestId: undefined,
+          quote: undefined,
+        };
+        if (!outcome.ok && outcome.error === undefined) outcome.error = `HTTP ${oaiResponse.status}`;
       }
     } finally {
       clearTimeout(timeoutId);
@@ -639,7 +712,8 @@ export async function runProxyRequest(
 
     // Update job with response
     if (!outcome.ok) {
-      const error = outcome.error ?? `HTTP ${outcome.status}`;
+      const hint = unavailableHint(endpoint.id, outcome.status, rawResponse);
+      const error = [outcome.error ?? `HTTP ${outcome.status}`, hint].filter(Boolean).join(' ');
       await store.updateJob(jobId, {
         rawResponse,
         rawResponseHeaders,

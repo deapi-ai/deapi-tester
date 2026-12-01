@@ -5,8 +5,17 @@
 // typed values (Balance from client.balance(), JobResult from
 // client.jobs.status()) or its typed errors (DeapiError.statusCode / body).
 // The recorded raw exchange only fills the inspector, and everything works when
-// nothing was recorded. raw transport: client.http.get, read from the body.
-import { DeapiSession, errorBodyOf, errorMessage, isHttpError, httpStatusOf, parseResponseText } from './sdk-traffic';
+// nothing was recorded. raw transport: client.request(), read from the body.
+import {
+  DeapiSession,
+  errorBodyOf,
+  errorMessage,
+  httpStatusOf,
+  isHttpError,
+  isLocalSdkError,
+  parseResponseText,
+  typedErrorMessage,
+} from './sdk-traffic';
 import { asJson, outcomeFromError, outcomeFromRawCall } from './proxy-sdk';
 import { ApiTransport, Job, JsonValue } from './types';
 
@@ -32,7 +41,7 @@ export async function balanceCore(session: DeapiSession, transport: ApiTransport
   const call =
     transport === 'sdk'
       ? await recorder.run(() => client.balance())
-      : await recorder.run(() => client.http.get('account/balance'));
+      : await recorder.run(() => client.request('GET', 'account/balance'));
   const exchange = call.exchange;
   const recorded: Partial<Job> = exchange
     ? { rawRequest: exchange.request, rawResponseHeaders: exchange.response?.headers }
@@ -150,18 +159,29 @@ export async function jobStatusCore(
   transport: ApiTransport
 ): Promise<JobStatusResult> {
   const { client, recorder } = session;
-  const call =
-    transport === 'sdk'
-      ? await recorder.run(() => client.jobs.status(requestId))
-      : await recorder.run(() => client.http.get(`jobs/${encodeURIComponent(requestId)}`));
+  let call;
+  try {
+    call =
+      transport === 'sdk'
+        ? await recorder.run(() => client.jobs.status(requestId))
+        : await recorder.run(() => client.request('GET', `jobs/${encodeURIComponent(requestId)}`));
+  } catch (err) {
+    // The SDK refuses an id it would not put into a URL (only letters, digits,
+    // `-` and `_`) before sending anything: a bad request, not a server fault.
+    if (isLocalSdkError(err)) return { status: 400, body: { error: `Invalid request id: ${errorMessage(err)}` } };
+    throw err;
+  }
   const response = call.exchange?.response;
 
   if (call.error !== undefined) {
     const err = call.error;
     if (isHttpError(err)) {
-      // The API's error body as sent (e.g. 404 { message }), from the typed error.
-      const errBody = errorBodyOf(err);
-      const body = Object.keys(errBody).length > 0 ? asJson(errBody) : { error: errorMessage(err) };
+      // The API's error body as sent (e.g. 404 { message }), plus the tester's
+      // message as `error` (with the 429 wait, every field error) when the
+      // body has no `error` of its own.
+      const body: Record<string, JsonValue> = {};
+      for (const [key, value] of Object.entries(errorBodyOf(err))) body[key] = asJson(value);
+      if (typeof body.error !== 'string') body.error = typedErrorMessage(err);
       return { status: httpStatusOf(err) as number, body };
     }
     const outcome = outcomeFromError(err, response);

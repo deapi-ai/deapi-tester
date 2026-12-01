@@ -8,11 +8,15 @@
 // (multipart values arrive as strings; the SDK expects numbers / booleans).
 // Uploaded files become SDK FileInputs ({ data, filename, contentType }).
 //
+// Endpoints whose body the tester has already shaped for the API (web search /
+// contents, OpenAI-compatible chat) pass that body as-is (`bindBody`).
+//
 // An endpoint with no SDK method is listed in RAW_ENDPOINTS and sent with
 // client.http.request (marked "raw HTTP (no SDK method)" in the inspector).
 // `node scripts/check-sdk-dispatch.mjs` verifies that every registry endpoint
 // is mapped or explicitly raw, and that every mapped method exists on the client.
 import type {
+  ChatCompletionCreateParams,
   ComposeParams,
   ComposePriceParams,
   DeapiClient,
@@ -30,6 +34,8 @@ import type {
   PageParams,
   SynthesizeParams,
   SynthesizePriceParams,
+  TranscribeSyncParams,
+  TranscribeSyncPriceParams,
   TranscriptionParams,
   TranscriptionPriceParams,
   UsageParams,
@@ -43,6 +49,8 @@ import type {
   VideoGeneratePriceParams,
   VideoUpscaleParams,
   VideoUpscalePriceParams,
+  WebContentsParams,
+  WebSearchParams,
 } from '@deapi/sdk';
 import { EndpointDefinition, EndpointParam, JsonValue } from './types';
 import { OAI_RAW_REASON } from './oai';
@@ -166,6 +174,27 @@ function bind(method: string, run: (client: DeapiClient, x: Prepared) => Promise
   return { method, call: (client, input) => run(client, prepare(input)) };
 }
 
+// A body the tester already built in the API's shape (lib/web, lib/oai): passed
+// as-is. Coercing it by the form's field types would break it (web `text` is a
+// form checkbox but `true` or `{ max_length }` in the body).
+function bindBody(
+  method: string,
+  run: (client: DeapiClient, body: Record<string, unknown>, opts: { signal?: AbortSignal }) => Promise<unknown>
+): SdkBinding {
+  return { method, call: (client, input) => run(client, input.params, input.signal ? { signal: input.signal } : {}) };
+}
+
+// A streamed chat completion is read to its end (the recorder keeps the raw
+// events for the inspector); the chunks are its value.
+async function chatCompletion(client: DeapiClient, body: Record<string, unknown>, opts: { signal?: AbortSignal }) {
+  const params = as<ChatCompletionCreateParams>(body);
+  if (params.stream !== true) return client.chat.completions.create({ ...params, stream: false }, opts);
+  const stream = await client.chat.completions.create({ ...params, stream: true }, opts);
+  const chunks: unknown[] = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return { object: 'chat.completion.stream', chunks };
+}
+
 // ── Shared bindings (several registry endpoints send the same SDK call) ──
 
 const transcribeUrl: EndpointBindings = {
@@ -181,6 +210,12 @@ const transcribeFile: EndpointBindings = {
   price: bind('client.transcription.createPrice', (c, x) =>
     c.transcription.createPrice(as<TranscriptionPriceParams>({ ...x.p, source_file: x.one('source_file') }), x.opts)),
 };
+
+const transcribeSyncPrice = bind('client.transcription.transcribeSyncPrice', (c, x) =>
+  c.transcription.transcribeSyncPrice(
+    as<TranscribeSyncPriceParams>({ ...x.p, source_file: x.one('source_file') }),
+    x.opts
+  ));
 
 const describePrice = bind('client.video.describePrice', (c, x) =>
   c.video.describePrice(as<VideoDescribePriceParams>({ ...x.p, video_file: x.one('video_file') }), x.opts));
@@ -256,6 +291,13 @@ export const SDK_DISPATCH: Record<string, EndpointBindings> = {
   aud2txt: transcribeUrl,
   videofile2txt: transcribeFile,
   audiofile2txt: transcribeFile,
+  'audiofile2txt-sync': {
+    submit: bind('client.transcription.transcribeSync', (c, x) =>
+      c.transcription.transcribeSync(as<TranscribeSyncParams>({ ...x.p, source_file: x.one('source_file') }), x.opts)),
+    price: transcribeSyncPrice,
+  },
+  // The endpoint IS the price quote (by duration).
+  'audiosync2txt-price': { submit: transcribeSyncPrice },
   vid2desc: {
     submit: bind('client.video.describe', (c, x) => c.video.describe(as<VideoDescribeParams>(x.p), x.opts)),
     price: describePrice,
@@ -320,6 +362,21 @@ export const SDK_DISPATCH: Record<string, EndpointBindings> = {
   'key-usage': {
     submit: bind('client.keys.usage', (c, x) => c.keys.usage(x.path('key_id'), as<UsageParams>(x.p), x.opts)),
   },
+  // The body comes from lib/web (flat form -> API body), the same for the call
+  // and its free quote.
+  'web-search': {
+    submit: bindBody('client.web.search', (c, body, opts) => c.web.search(as<WebSearchParams>(body), opts)),
+    price: bindBody('client.web.searchPrice', (c, body, opts) => c.web.searchPrice(as<WebSearchParams>(body), opts)),
+  },
+  'web-contents': {
+    submit: bindBody('client.web.contents', (c, body, opts) => c.web.contents(as<WebContentsParams>(body), opts)),
+    price: bindBody('client.web.contentsPrice', (c, body, opts) =>
+      c.web.contentsPrice(as<WebContentsParams>(body), opts)),
+  },
+  // OpenAI-compatible API (the client's `oaiBaseUrl`, set from the profile's
+  // OAI URL). The chat body comes from lib/oai.
+  'oai-models': { submit: bind('client.chat.models', (c, x) => c.chat.models(x.opts)) },
+  'oai-chat': { submit: bindBody('client.chat.completions.create', chatCompletion) },
 };
 
 // "Fetch all pages" of the models list: the SDK walks the pages itself.
@@ -329,12 +386,6 @@ export const MODELS_LIST_ALL: SdkBinding = bind('client.models.listAll', (c, x) 
 // Registry endpoints the SDK has no typed method for (sent with
 // client.http.request), with the reason shown in the inspector.
 export const RAW_ENDPOINTS: Record<string, string> = {
-  'audiofile2txt-sync': 'no SDK method yet for synchronous transcription',
-  'audiosync2txt-price': 'no SDK method yet for synchronous transcription',
-  'web-search': 'no web methods in the installed SDK version',
-  'web-contents': 'no web methods in the installed SDK version',
-  'oai-models': OAI_RAW_REASON,
-  'oai-chat': OAI_RAW_REASON,
   'oai-transcriptions': OAI_RAW_REASON,
 };
 

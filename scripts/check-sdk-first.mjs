@@ -470,4 +470,241 @@ await check('websocket-config: discovered settings with the Client ID masked', a
   assert.equal(missing.status, 404); // an API error keeps its status
 });
 
+// ── @deapi/sdk 0.2.0: error text, ids, typed web / sync / chat ──
+const { apiErrorText } = await import(pathToFileURL('src/lib/sdk-traffic.ts').href);
+const { formatProgress } = await import(pathToFileURL('src/lib/format-utils.ts').href);
+
+await check('error text: every field error, not only the first', async () => {
+  const text = apiErrorText({
+    status: 422,
+    body: { message: 'The width field is required. (and 1 more error)', errors: { width: ['The width field is required.'], height: ['The height field is required.'] } },
+  });
+  assert.equal(text, 'The width field is required. (and 1 more error) [width: The width field is required.; height: The height field is required.]');
+  // One error that the message already states: unchanged.
+  assert.equal(apiErrorText({ status: 422, body: { message: 'Bad.', errors: { x: ['Bad.'] } } }), 'Bad.');
+});
+
+await check('error text: 429 says when to retry (SDK retryAfter or Retry-After header)', async () => {
+  assert.equal(
+    apiErrorText({ status: 429, body: { message: 'Too Many Attempts.' }, retryAfter: 37.2 }),
+    'Rate limited (HTTP 429): Too Many Attempts. Retry in 38 s.'
+  );
+  assert.equal(
+    apiErrorText({ status: 429, body: { message: 'Slow down' }, headers: { 'Retry-After': '120' } }),
+    'Rate limited (HTTP 429): Slow down. Retry in 120 s.'
+  );
+  assert.equal(apiErrorText({ status: 429, body: {} }), 'Rate limited (HTTP 429): HTTP 429. Retry later.');
+});
+
+await check('error text: 410 model_retired shows the replacement', async () => {
+  const body = { message: 'The model OldModel was retired on 2026-11-01.', code: 'model_retired', retired_at: '2026-11-01', replacement: 'NewModel' };
+  assert.equal(apiErrorText({ status: 410, body }), 'The model OldModel was retired on 2026-11-01. Replacement model: NewModel.');
+  assert.equal(apiErrorText({ status: 410, body: { ...body, replacement: null } }), 'The model OldModel was retired on 2026-11-01. There is no replacement model.');
+  assert.equal(apiErrorText({ status: 410, body: { message: 'Gone' } }), 'Gone'); // another 410
+});
+
+Object.assign(API, {
+  '/api/v2/images/generations/price': () =>
+    new Response(JSON.stringify({ message: 'Too Many Attempts.' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '600' },
+    }),
+  '/api/v2/audio/transcriptions/price': () =>
+    json(410, { message: 'The model OldAsr is retired.', code: 'model_retired', retired_at: '2026-11-01', replacement: 'NewAsr' }),
+});
+
+await check('engine: a 429 (Retry-After over maxRetryAfter) is answered at once with the wait', async () => {
+  for (const transport of ['sdk', 'raw']) {
+    const store = memoryStore();
+    const { status, body } = await runProxyRequest(
+      CASES['JSON price check'](),
+      { apiUrl: 'https://example.com/api/v2', apiToken: 'not-a-real-key', apiTransport: transport, sdkFillModelDefaults: false, runtime: 'server' },
+      store,
+      () => engineSession('server')
+    );
+    assert.equal(status, 429, transport);
+    assert.equal(body.error, 'Rate limited (HTTP 429): Too Many Attempts. Retry in 600 s.', transport);
+    if (transport === 'sdk') assert.equal(body.sdk.error.className, 'RateLimitError');
+  }
+});
+
+await check('engine: a retired model (410) names its replacement', async () => {
+  for (const transport of ['sdk', 'raw']) {
+    const { status, body } = await runProxyRequest(
+      proxyInputFromJson({ _endpointId: 'aud2txt', _priceCalc: true, source_url: 'https://example.com/a.mp3', model: 'OldAsr' }),
+      { apiUrl: 'https://example.com/api/v2', apiToken: 'not-a-real-key', apiTransport: transport, sdkFillModelDefaults: false, runtime: 'server' },
+      memoryStore(),
+      () => engineSession('server')
+    );
+    assert.equal(status, 410, transport);
+    assert.equal(body.error, 'The model OldAsr is retired. Replacement model: NewAsr.', transport);
+  }
+});
+
+await check('ids: a request id the SDK refuses is a 400, nothing sent (both transports)', async () => {
+  for (const transport of ['sdk', 'raw']) {
+    const s = session({ record: true });
+    const r = await jobStatusCore(s, '../account/balance', transport);
+    assert.equal(r.status, 400, transport);
+    assert.match(r.body.error, /^Invalid request id: /, transport);
+    assert.equal(s.recorder.exchanges.length, 0, transport);
+
+    const store = memoryStore();
+    const e = await runProxyRequest(
+      proxyInputFromJson({ _endpointId: 'request-status', request_id: '..' }),
+      { apiUrl: 'https://example.com/api/v2', apiToken: 'not-a-real-key', apiTransport: transport, sdkFillModelDefaults: false, runtime: 'server' },
+      store,
+      () => engineSession('server')
+    );
+    assert.equal(e.status, 400, transport);
+    assert.match(e.body.error, /^SDK rejected the request before sending: /, transport);
+    assert.equal(e.body.sdk.error.local, true, transport);
+    assert.equal([...store.jobs.values()][0].status, 'failed', transport);
+  }
+});
+
+await check('progress: a status without progress is null (no 0 %)', async () => {
+  const r = await jobStatusCore(session({ record: false }), 'req-failed', 'sdk');
+  assert.equal(r.body.data.progress, null);
+  assert.equal(formatProgress(null), null);
+  assert.equal(formatProgress(undefined), null);
+  assert.equal(formatProgress(42.4), 42);
+});
+
+// Typed web / sync transcription / chat (OpenAI-compatible): what reaches the wire.
+Object.assign(API, {
+  '/api/v2/web/contents': () => json(200, { request_id: 'w-1', cost: 0.002, results: [{ url: 'https://example.com', status: 'ok', text: 'hi' }] }),
+  '/api/v2/audio/transcriptions/sync': () => json(200, { request_id: 's-1', transcription: 'hello', duration: 1.2, price: 0.0001 }),
+  '/v1/chat/completions': () =>
+    new Response(JSON.stringify({ id: 'c1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'Hi' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4, cost: 0.00001 } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-DeAPI-Cost': '0.00001' },
+    }),
+});
+
+// Built like the app's sessions: `apiUrl` (the OAI URL for raw OAI calls) and
+// `oaiUrl` (the client's oaiBaseUrl for client.chat).
+const { resolveSdkBase } = await import(pathToFileURL('src/lib/sdk-traffic.ts').href);
+function oaiSession({ apiUrl, oaiUrl } = {}) {
+  const { baseUrl, rewriteUrl } = resolveSdkBase(apiUrl ?? 'https://example.com/api/v2');
+  const recorder = new ServerTrafficRecorder(rewriteUrl);
+  const client = new DeapiClient({ apiKey: 'not-a-real-key', baseUrl, oaiBaseUrl: oaiUrl, fetch: recorder.fetch, maxRetries: 0, fillModelDefaults: false });
+  return { client, recorder };
+}
+const oaiSettings = (transport) => ({ apiUrl: 'https://example.com/api/v2', apiToken: 'not-a-real-key', oaiUrl: 'https://example.com/v1', apiTransport: transport, sdkFillModelDefaults: false, runtime: 'server' });
+
+await check('web: client.web.contents gets the built body as-is (text options kept)', async () => {
+  const { body, status } = await runProxyRequest(
+    proxyInputFromJson({ _endpointId: 'web-contents', urls: 'https://example.com', text: true, text_max_length: '100' }),
+    oaiSettings('sdk'),
+    memoryStore(),
+    () => engineSession('server')
+  );
+  assert.equal(status, 200);
+  assert.equal(body.sdk.method, 'client.web.contents');
+  assert.deepEqual(body.rawRequest.body, { urls: ['https://example.com'], text: { max_length: 100 } });
+});
+
+await check('sync transcription: client.transcription.transcribeSync with the file', async () => {
+  const form = new FormData();
+  form.append('_endpointId', 'audiofile2txt-sync');
+  form.append('model', 'SomeSyncModel');
+  form.append('source_file', new File([new Uint8Array([1, 2])], 'a.wav', { type: 'audio/wav' }));
+  const { body, status } = await runProxyRequest(proxyInputFromFormData(form), oaiSettings('sdk'), memoryStore(), () => engineSession('server'));
+  assert.equal(status, 200);
+  assert.equal(body.sdk.method, 'client.transcription.transcribeSync');
+  assert.equal(body.rawRequest.body.model, 'SomeSyncModel');
+});
+
+await check('sync transcription: a 404 reads as "not available", without "limited availability"', async () => {
+  API['/api/v2/audio/transcriptions/sync'] = () => json(404, { message: 'Not found.' });
+  const form = new FormData();
+  form.append('_endpointId', 'audiofile2txt-sync');
+  form.append('model', 'SomeSyncModel');
+  form.append('source_file', new File([new Uint8Array([1, 2])], 'a.wav', { type: 'audio/wav' }));
+  const { body } = await runProxyRequest(proxyInputFromFormData(form), oaiSettings('sdk'), memoryStore(), () => engineSession('server'));
+  assert.match(body.error, /Fast transcription is not available for this request/);
+  assert.doesNotMatch(body.error, /limited availability/i);
+});
+
+await check('chat: client.chat.completions.create on the OAI URL, cost checked against the header', async () => {
+  const { body, status } = await runProxyRequest(
+    proxyInputFromJson({ _endpointId: 'oai-chat', model: 'small-model', message: 'hi', max_tokens: '8', reasoning_effort: '' }),
+    oaiSettings('sdk'),
+    memoryStore(),
+    (options) => oaiSession(options)
+  );
+  assert.equal(status, 200);
+  assert.equal(body.sdk.method, 'client.chat.completions.create');
+  assert.equal(body.rawRequest.url, 'https://example.com/v1/chat/completions');
+  assert.equal(body.rawRequest.body.reasoning_effort, undefined); // not selected = not sent
+  assert.equal(body.rawRequest.body.max_tokens, 8);
+  assert.equal(body.rawResponse._tester.cost_check.result, 'match');
+});
+
+await check('chat: a stream through the SDK is read to its end, usage from the last chunk', async () => {
+  const chunk = (o) => `data: ${JSON.stringify(o)}\n\n`;
+  API['/v1/chat/completions'] = () =>
+    new Response(
+      chunk({ id: 'c2', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'Hel' } }] }) +
+        chunk({ id: 'c2', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'lo' }, finish_reason: 'stop' }] }) +
+        chunk({ id: 'c2', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5, cost: 0.00002 } }) +
+        'data: [DONE]\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  const { body, status } = await runProxyRequest(
+    proxyInputFromJson({ _endpointId: 'oai-chat', model: 'm', message: 'hi', stream: true }),
+    oaiSettings('sdk'),
+    memoryStore(),
+    (options) => oaiSession(options)
+  );
+  assert.equal(status, 200);
+  assert.equal(body.rawRequest.body.stream_options.include_usage, true);
+  assert.equal(body.rawResponse._tester.content, 'Hello');
+  assert.equal(body.rawResponse._tester.cost_check.result, 'stream_usage_cost');
+});
+
+await check('chat: a 400 from the API is shown in full (code and message)', async () => {
+  API['/v1/chat/completions'] = () =>
+    json(400, { error: { message: "Unsupported value: 'minimal'. Supported values: low, high, max.", type: 'invalid_request_error', param: 'reasoning_effort', code: 'unsupported_value' } });
+  for (const transport of ['sdk', 'raw']) {
+    const { body, status } = await runProxyRequest(
+      proxyInputFromJson({ _endpointId: 'oai-chat', model: 'm', message: 'hi', reasoning_effort: 'minimal' }),
+      oaiSettings(transport),
+      memoryStore(),
+      (options) => oaiSession(options)
+    );
+    assert.equal(status, 400, transport);
+    assert.equal(body.error, "unsupported_value: Unsupported value: 'minimal'. Supported values: low, high, max.", transport);
+  }
+});
+
+await check('registry: the chat form suggests no reasoning effort; sync transcription has no availability caveat', async () => {
+  const chat = getEndpointById('oai-chat');
+  assert.equal(chat.params.find((p) => p.name === 'reasoning_effort').default, undefined);
+  const sync = getEndpointById('audiofile2txt-sync');
+  assert.doesNotMatch(JSON.stringify(sync), /limited availability|beta/i);
+  const secret = JSON.stringify(getEndpointById('txt2img').params.find((p) => p.name === 'webhook_secret'));
+  assert.doesNotMatch(secret, /\d+\s*-\s*\d+ char/); // lengths are the API's
+});
+
+await check('websocket-config: an auth endpoint on another origin is shown as ignored', async () => {
+  API['/api/v2/websocket'] = () =>
+    json(200, {
+      data: {
+        client_id: WS_ID,
+        channel: `private-client.${WS_ID}`,
+        event: 'request.status.updated',
+        auth_endpoint: 'https://elsewhere.example.net/broadcasting/auth',
+        connection: { protocol: 'pusher', key: 'app-key', host: 'ws.example.com', port: 443, tls: true },
+      },
+    });
+  const r = await websocketConfigCore(session({ record: true }));
+  assert.equal(r.body.discovered.authEndpointIgnored, true);
+  assert.equal(r.body.discovered.authEndpointUsed, 'https://example.com/broadcasting/auth');
+  API['/api/v2/websocket'] = websocketAnswer;
+  const same = await websocketConfigCore(session({ record: true }));
+  assert.equal(same.body.discovered.authEndpointIgnored, false);
+});
+
 console.log(`\ncheck-sdk-first: ${checks} checks passed.`);

@@ -7,14 +7,17 @@
 // traffic only feeds the inspector (raw request / response panels), and the
 // proxy works the same when nothing was recorded.
 //
-// The raw transport (client.http.request) is raw by definition: its outcome is
-// read from the response body.
+// The raw transport (client.request(), client.http.request for a multipart
+// body) is raw by definition: its outcome is read from the response body.
+// Error text is the same in both (sdk-traffic apiErrorText).
 import {
+  apiErrorMessage,
   DeapiSession,
   errorBodyOf,
   errorHeadersOf,
   errorMessage,
   httpStatusOf,
+  isTransportError,
   maskRealtimeIdsDeep,
   RecordedExchange,
   RecordedRequest,
@@ -22,6 +25,7 @@ import {
   parseResponseText,
   requestPath,
   sdkErrorInfo,
+  typedErrorMessage,
 } from './sdk-traffic';
 import { DispatchInput, SdkBinding } from './sdk-dispatch';
 import { JsonValue, SdkCallInfo } from './types';
@@ -50,12 +54,6 @@ export function asJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
 }
 
-
-// The tester's message convention for an API error body: error, then message.
-function bodyMessage(body: unknown): string | undefined {
-  if (!isObj(body)) return undefined;
-  return str(body.error) ?? str(body.message);
-}
 
 // ── sdk transport ───────────────────────────────────────────────
 
@@ -102,13 +100,14 @@ export function outcomeFromError(error: unknown, response?: RecordedResponse): C
   const headers = response?.headers ?? errorHeadersOf(error);
   const status = httpStatusOf(error);
   if (status !== undefined && status >= 400) {
-    // An API error response (ValidationError 422, NotFoundError 404, ...).
+    // An API error response (ValidationError 422, NotFoundError 404,
+    // RateLimitError 429, ModelRetiredError 410, ...).
     const body = errorBodyOf(error);
     const hasBody = Object.keys(body).length > 0;
     return {
       ok: false,
       status,
-      error: bodyMessage(body) ?? errorMessage(error),
+      error: typedErrorMessage(error),
       rawResponse: response
       ? parseResponseText(response)
       : maskRealtimeIdsDeep(asJson(hasBody ? body : { error: errorMessage(error) })),
@@ -124,11 +123,6 @@ export function outcomeFromError(error: unknown, response?: RecordedResponse): C
     rawResponse: response ? parseResponseText(response) : { error: message },
     rawResponseHeaders: headers,
   };
-}
-
-function isTransportError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return error.name === 'NetworkError' || error.name === 'AbortError' || error.name === 'TimeoutError';
 }
 
 // Field names in a sent body / query, without array suffixes (`images[]`, `loras[0][name]`).
@@ -216,7 +210,7 @@ export function outcomeFromRawBody(body: JsonValue, status: number, headers: Rec
   const top = isObj(body) ? body : {};
   const data = isObj(top.data) ? top.data : {};
   if (!ok) {
-    outcome.error = bodyMessage(top) ?? `HTTP ${status}`;
+    outcome.error = apiErrorMessage(top, status, headers);
     return outcome;
   }
   outcome.requestId = str(data.request_id);
