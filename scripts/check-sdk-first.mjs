@@ -501,6 +501,9 @@ await check('error text: 410 model_retired shows the replacement', async () => {
   assert.equal(apiErrorText({ status: 410, body }), 'The model OldModel was retired on 2026-11-01. Replacement model: NewModel.');
   assert.equal(apiErrorText({ status: 410, body: { ...body, replacement: null } }), 'The model OldModel was retired on 2026-11-01. There is no replacement model.');
   assert.equal(apiErrorText({ status: 410, body: { message: 'Gone' } }), 'Gone'); // another 410
+  // The API's message already names it: not repeated.
+  const named = 'Model OldModel has been retired. Use NewModel instead.';
+  assert.equal(apiErrorText({ status: 410, body: { ...body, message: named } }), named);
 });
 
 Object.assign(API, {
@@ -638,6 +641,8 @@ await check('chat: client.chat.completions.create on the OAI URL, cost checked a
   assert.equal(body.sdk.method, 'client.chat.completions.create');
   assert.equal(body.rawRequest.url, 'https://example.com/v1/chat/completions');
   assert.equal(body.rawRequest.body.reasoning_effort, undefined); // not selected = not sent
+  assert.equal('stream' in body.rawRequest.body, false); // sent as built: no stream: false added
+  assert.equal(body.sdk.addedFields, undefined);
   assert.equal(body.rawRequest.body.max_tokens, 8);
   assert.equal(body.rawResponse._tester.cost_check.result, 'match');
 });

@@ -404,8 +404,10 @@ export function apiErrorText(facts: ApiErrorFacts): string {
 
   const code = nonEmpty(body.code) ?? nonEmpty(body.error_code) ?? nonEmpty(nested?.code);
   if (status === 410 && (code === 'model_retired' || 'retired_at' in body)) {
+    // Named once: the API's own message usually says "Use <replacement> instead".
     const replacement = nonEmpty(body.replacement);
-    text += replacement ? ` Replacement model: ${replacement}.` : ' There is no replacement model.';
+    if (!replacement) text += ' There is no replacement model.';
+    else if (!message.includes(replacement)) text += ` Replacement model: ${replacement}.`;
   }
   if (status === 429) {
     const wait = retryAfterSeconds(facts);

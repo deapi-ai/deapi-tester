@@ -16,7 +16,8 @@
 // `node scripts/check-sdk-dispatch.mjs` verifies that every registry endpoint
 // is mapped or explicitly raw, and that every mapped method exists on the client.
 import type {
-  ChatCompletionCreateParams,
+  ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionCreateParamsStreaming,
   ComposeParams,
   ComposePriceParams,
   DeapiClient,
@@ -187,9 +188,9 @@ function bindBody(
 // A streamed chat completion is read to its end (the recorder keeps the raw
 // events for the inspector); the chunks are its value.
 async function chatCompletion(client: DeapiClient, body: Record<string, unknown>, opts: { signal?: AbortSignal }) {
-  const params = as<ChatCompletionCreateParams>(body);
-  if (params.stream !== true) return client.chat.completions.create({ ...params, stream: false }, opts);
-  const stream = await client.chat.completions.create({ ...params, stream: true }, opts);
+  // Sent exactly as built (no `stream: false` added to a non-streamed body).
+  if (body.stream !== true) return client.chat.completions.create(as<ChatCompletionCreateParamsNonStreaming>(body), opts);
+  const stream = await client.chat.completions.create(as<ChatCompletionCreateParamsStreaming>(body), opts);
   const chunks: unknown[] = [];
   for await (const chunk of stream) chunks.push(chunk);
   return { object: 'chat.completion.stream', chunks };
