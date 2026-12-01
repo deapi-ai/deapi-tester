@@ -162,7 +162,8 @@ deapi-tester/
 - All model data (slugs, limits, defaults, voices, languages) comes from `/api/models` → `ModelsContext`
 - Adding new endpoint = adding entry in registry (one file)
 - OpenAI-compatible endpoints (`api: 'oai'` in the registry) go to the profile's `oaiUrl` with the same
-  token, always through `client.http.request` (no SDK method; listed in `RAW_ENDPOINTS`). Their job
+  token: chat and its model list through `client.chat` (the client's `oaiBaseUrl`), transcription through
+  `client.http.request` (no SDK method; listed in `RAW_ENDPOINTS`). Their job
   rows are stored as `oai/<path>` (`jobPathOf`), since `/models` and `/audio/transcriptions` also
   exist on the native API
 - Adding new model to deAPI = ZERO code changes (auto-discovered via /models API)

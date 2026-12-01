@@ -20,8 +20,8 @@ node scripts/check-no-bypass.mjs      # Only the SDK reaches deAPI (server + bro
 node scripts/check-csrf.mjs           # Request gate: local only, no cross-site writes, webhook receiver exempt
 node scripts/leak-check.mjs --all     # Secrets / private data scan (also runs as the pre-commit hook)
 ```
-The `check-*` scripts are plain node scripts, not npm scripts: package.json cannot be
-committed while its `@deapi/sdk` dependency is a local `file:` path (the leak-check hook blocks it).
+The `check-*` scripts are plain node scripts, not npm scripts. `@deapi/sdk` comes from npm; never
+commit a local `file:` path for it (the leak-check hook blocks it).
 
 ## Dev Server Management
 Use the `/dev-server` slash command for server lifecycle:
