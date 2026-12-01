@@ -18,6 +18,7 @@ node scripts/check-sdk-dispatch.mjs   # Every registry endpoint mapped to a type
 node scripts/check-sdk-first.mjs      # SDK-first payloads, proxy error classification, server/browser engine parity
 node scripts/check-no-bypass.mjs      # Only the SDK reaches deAPI (server + browser mode); browser-credentials policy
 node scripts/check-csrf.mjs           # Request gate: local only, no cross-site writes, webhook receiver exempt
+node scripts/check-config.mjs         # DEAPI_API_TOKEN / DEAPI_API_URL never written to data/config.json
 node scripts/leak-check.mjs --all     # Secrets / private data scan (also runs as the pre-commit hook)
 ```
 The `check-*` scripts are plain node scripts, not npm scripts. `@deapi/sdk` comes from npm; never
