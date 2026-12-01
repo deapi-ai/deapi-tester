@@ -91,7 +91,10 @@ export function outcomeFromValue(
   if (requestId) outcome.requestId = requestId;
   if (kind === 'price') outcome.quote = quoteOf(value);
   outcome.resultUrl = str(value.result_url); // JobResult (jobs.status)
-  outcome.costCredits = num(value.cost_credits) ?? outcome.quote?.amount ?? num(value.balance);
+  // What a synchronous call charged: `price` (sync transcription, prompt
+  // enhancement) or `cost` (web search / contents), as the raw transport reads it.
+  const charged = kind === 'submit' ? (num(value.price) ?? num(value.cost)) : undefined;
+  outcome.costCredits = num(value.cost_credits) ?? outcome.quote?.amount ?? charged ?? num(value.balance);
   return outcome;
 }
 
