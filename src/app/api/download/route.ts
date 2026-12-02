@@ -1,13 +1,34 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { errorMessage, getDeapiSession, httpStatusOf } from '@/lib/deapi-sdk';
 import { updateJob, getJob } from '@/lib/storage';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// POST /api/download - Download result from URL to output directory
+// POST /api/download - Download a result to the output directory, through the
+// SDK's `client.download()` (a plain GET of the storage URL, never with the
+// API key).
+//
+// multipart/form-data variant ("SDK runs on: browser"): the page downloaded
+// the result with the SDK itself and sends the bytes (`file`) with `jobId` and
+// `resultUrl`; the server only saves them.
 export async function POST(request: Request) {
   try {
-    const { jobId, resultUrl } = await request.json();
+    let jobId: string | undefined;
+    let resultUrl: string | undefined;
+    let uploaded: { data: Uint8Array; contentType: string | null } | undefined;
+    if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
+      const form = await request.formData();
+      const file = form.get('file');
+      jobId = typeof form.get('jobId') === 'string' ? String(form.get('jobId')) : undefined;
+      resultUrl = typeof form.get('resultUrl') === 'string' ? String(form.get('resultUrl')) : undefined;
+      if (!file || typeof file === 'string') {
+        return NextResponse.json({ error: 'Missing file' }, { status: 400 });
+      }
+      uploaded = { data: new Uint8Array(await file.arrayBuffer()), contentType: file.type || null };
+    } else {
+      ({ jobId, resultUrl } = await request.json());
+    }
 
     if (!resultUrl) {
       return NextResponse.json(
@@ -24,17 +45,23 @@ export async function POST(request: Request) {
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
-    // Fetch the file
-    const response = await fetch(resultUrl);
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: `Failed to download: HTTP ${response.status}` },
-        { status: response.status }
-      );
+    // Fetch the file (unless the page sent it)
+    let downloaded = uploaded;
+    if (!downloaded) {
+      const { client } = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+      try {
+        downloaded = await client.download(resultUrl, { timeout: 120000 });
+      } catch (err) {
+        const status = httpStatusOf(err);
+        return NextResponse.json(
+          { error: `Failed to download: ${errorMessage(err)}` },
+          { status: status !== undefined && status >= 400 ? status : 502 }
+        );
+      }
     }
 
     // Determine file extension from Content-Type or URL
-    const contentType = response.headers.get('content-type') || '';
+    const contentType = downloaded.contentType || '';
     let ext = 'bin';
 
     // The extension decides what the asset library shows this file as, so every
@@ -83,7 +110,7 @@ export async function POST(request: Request) {
     const filePath = path.join(outputDir, filename);
 
     // Save file
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = Buffer.from(downloaded.data);
     fs.writeFileSync(filePath, buffer);
 
     // Update job with local path
@@ -100,9 +127,8 @@ export async function POST(request: Request) {
 
   } catch (error) {
     console.error('[deapi-tester] POST /api/download error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json(
-      { error: errorMessage },
+      { error: errorMessage(error) },
       { status: 500 }
     );
   }

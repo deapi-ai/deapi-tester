@@ -14,6 +14,7 @@ import { useBalance } from '@/components/BalanceContext';
 import { useModelsContext } from '@/components/ModelsContext';
 import { getEndpointForJob } from '@/lib/endpoint-registry';
 import { EndpointDefinition, Job, JsonValue, UploadedFile } from '@/lib/types';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface FormPrefill {
   params: Record<string, JsonValue>;
@@ -155,7 +156,7 @@ export default function Home() {
       headers = { 'Content-Type': 'application/json' };
     }
 
-    fetch('/api/proxy', { method: 'POST', headers, body })
+    apiFetch('/api/proxy', { method: 'POST', headers, body })
       .then((res) => res.json())
       .then((data: ProxyResponse) => {
         if (!data.success) {

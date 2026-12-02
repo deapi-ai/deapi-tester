@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { loadFullConfig } from '@/lib/config';
+import { createDeapiClient, errorMessage, httpStatusOf, typedErrorMessage } from '@/lib/deapi-sdk';
 
 // POST /api/test-connection - Verify a profile's API URL + token reach a live
-// deAPI by hitting /models. Used by the settings drawer BEFORE saving a profile,
+// deAPI by listing /models through the SDK. Used by the settings drawer BEFORE saving a profile,
 // so a typo'd URL or a bad/missing token is caught (and can be confirmed) up
 // front instead of only surfacing later as a failed models/balance load.
 //
@@ -35,43 +36,29 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: 0, error: 'No API token to test with' });
     }
 
-    const url = apiUrl.replace(/\/$/, '') + '/models';
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-
-    let res: Response;
+    // One attempt, 15 s: report the real first answer quickly. Decided by the
+    // SDK call alone (its typed error, or a parsed models page); no recording.
+    const { client } = createDeapiClient({ apiUrl, apiToken: token, timeout: 15000, record: false });
     try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        signal: controller.signal,
-      });
+      await client.models.list({ limit: 1 });
+      return NextResponse.json({ ok: true, status: 200 });
     } catch (err) {
-      clearTimeout(timeoutId);
-      const message = err instanceof Error ? err.message : 'Request failed';
-      return NextResponse.json({ ok: false, status: 0, error: `Cannot reach API: ${message}` });
-    }
-    clearTimeout(timeoutId);
-
-    if (!res.ok) {
-      // The body may be non-JSON (e.g. an HTML 404 page); extract a message best-effort.
-      const text = await res.text();
-      let apiError: string | undefined;
-      try {
-        const json = JSON.parse(text);
-        apiError = json?.error || json?.message;
-      } catch {
-        apiError = undefined;
+      const status = httpStatusOf(err);
+      if (status !== undefined) {
+        if (status >= 400) {
+          return NextResponse.json({ ok: false, status, error: typedErrorMessage(err) });
+        }
+        // A 2xx that is not JSON: usually a URL pointing at a web page, not the API.
+        return NextResponse.json({ ok: false, status, error: `Not a deAPI response: ${errorMessage(err)}` });
       }
-      return NextResponse.json({
-        ok: false,
-        status: res.status,
-        error: apiError || `HTTP ${res.status}`,
-      });
+      if (err instanceof TypeError) {
+        // JSON, but not a models list.
+        return NextResponse.json({ ok: false, status: 200, error: `Not a deAPI response: ${err.message}` });
+      }
+      // No HTTP response at all (DNS, refused, timeout).
+      return NextResponse.json({ ok: false, status: 0, error: `Cannot reach API: ${errorMessage(err)}` });
     }
-
-    return NextResponse.json({ ok: true, status: res.status });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json({ ok: false, status: 0, error: message });
+    return NextResponse.json({ ok: false, status: 0, error: errorMessage(error) });
   }
 }

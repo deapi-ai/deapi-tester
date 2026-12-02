@@ -16,6 +16,7 @@ import {
   getSourceMetadata,
 } from '@/lib/format-utils';
 import { KeyValueGrid } from '@/components/jobs/KeyValueGrid';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface JobVideoDescriptionProps {
   job: Job;
@@ -28,6 +29,9 @@ interface LoadedResult {
   truncated: boolean;
   inline: boolean;
   parsed: VideoDescriptionResult | null;
+  // Set when the SDK rejected the document as invalid (`parsed` is then null
+  // and the raw text is shown).
+  sdkError?: string;
 }
 
 type View = 'events' | 'scenes' | 'meta' | 'raw';
@@ -36,20 +40,6 @@ type View = 'events' | 'scenes' | 'meta' | 'raw';
 // source ended early (truncated upload/download): the index covers less than
 // the header claimed. Below it is rounding noise.
 const SHORT_DECODE_TOLERANCE_S = 0.5;
-
-// deAPI validates `events` (numeric start/end + description) before it stores
-// the document; `scenes` and `meta` are carried through from the worker as-is.
-function parseDescription(text: string): VideoDescriptionResult | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const obj = value as Record<string, unknown>;
-    if (!Array.isArray(obj.events)) return null;
-    return obj as unknown as VideoDescriptionResult;
-  } catch {
-    return null;
-  }
-}
 
 function eventsAsText(events: VideoDescriptionEvent[]): string {
   return events
@@ -78,6 +68,14 @@ function EventRow({ event }: { event: VideoDescriptionEvent }) {
           title={`Seen independently by ${event.merged} overlapping windows and merged — a confidence signal`}
         >
           ×{event.merged}
+        </span>
+      )}
+      {event.merged === true && (
+        <span
+          className="text-[9px] font-mono text-green-400 flex-shrink-0"
+          title="Seen by more than one overlapping window and merged — a confidence signal"
+        >
+          merged
         </span>
       )}
       {typeof event.edge_distance === 'number' && (
@@ -160,36 +158,31 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
   const [view, setView] = useState<View>('events');
 
   const load = useCallback(async () => {
-    if (inlineResult) {
-      setResult({
-        text: inlineResult,
-        size: new TextEncoder().encode(inlineResult).length,
-        truncated: false,
-        inline: true,
-        parsed: parseDescription(inlineResult),
-      });
-      return;
-    }
-    if (!resultUrl) return;
+    if (!inlineResult && !resultUrl) return;
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/result?url=${encodeURIComponent(resultUrl)}`);
+      // Fetched (inline result or result_url) and parsed server-side by the SDK
+      // (video.getDescription).
+      const query = new URLSearchParams({ kind: 'video-description', jobId: job.id });
+      if (resultUrl) query.set('url', resultUrl);
+      const res = await apiFetch(`/api/result/parsed?${query.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load result');
       setResult({
         text: data.text,
         size: data.size,
         truncated: data.truncated,
-        inline: false,
-        parsed: parseDescription(data.text),
+        inline: data.inline === true,
+        parsed: data.parsed ?? null,
+        sdkError: data.sdkError,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load result');
     } finally {
       setIsLoading(false);
     }
-  }, [inlineResult, resultUrl]);
+  }, [job.id, inlineResult, resultUrl]);
 
   const hasResult = !!inlineResult || !!resultUrl;
   if (!hasResult && !sourceMetadata) return null;
@@ -302,6 +295,11 @@ export function JobVideoDescription({ job, resultUrl }: JobVideoDescriptionProps
             {sourceMetadata && <KeyValueGrid entries={sourceMetadata} />}
 
             {error && <p className="text-[10px] text-red-400 font-mono">{error}</p>}
+            {result?.sdkError && (
+              <p className="text-[10px] text-amber-300 font-mono">
+                Not a valid video description ({result.sdkError}); showing the raw document.
+              </p>
+            )}
 
             {result && !parsed && (
               <pre className="text-[11px] font-mono text-[var(--text-primary)] whitespace-pre-wrap max-h-80 overflow-auto">

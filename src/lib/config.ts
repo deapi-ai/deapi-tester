@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AppConfig, AppConfigFull, ConfigProfile } from './types';
+import { invalidateDeapiClients } from './deapi-sdk';
 
 const CONFIG_PATH = path.join(process.cwd(), 'data', 'config.json');
 
@@ -9,64 +10,32 @@ function generateProfileId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
-// Known WebSocket (Pusher/soketi) presets per environment, matched against the
-// profile's apiUrl host. Lets a profile auto-fill its WS connection so the user
-// only needs to add the dashboard clientId. Order matters (most specific first).
-interface WsPreset {
-  match: (host: string) => boolean;
-  ws: Pick<ConfigProfile, 'wsKey' | 'wsHost' | 'wsPort' | 'wsForceTLS' | 'wsCluster'>;
+// The production API and its OpenAI-compatible twin. A profile on the
+// production API without an `oaiUrl` (saved before the field existed) gets the
+// production one; any other environment sets its own in Settings.
+const PRODUCTION_API_URL = 'https://api.deapi.ai/api/v2';
+const PRODUCTION_OAI_URL = 'https://oai.deapi.ai/v1';
+
+function defaultOaiUrl(apiUrl: string): string {
+  return apiUrl.trim().replace(/\/+$/, '') === PRODUCTION_API_URL ? PRODUCTION_OAI_URL : '';
 }
 
-const WS_PRESETS: WsPreset[] = [
-  {
-    // Sandbox (…sandbox.deapi.dev)
-    match: (host) => host.includes('sandbox'),
-    ws: { wsKey: 'depin-api-dev-key', wsHost: 'soketi-depin-api.sandbox.deapi.dev', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
-  {
-    // Dev (…ghash.dev)
-    match: (host) => host.includes('ghash.dev'),
-    ws: { wsKey: 'depin-api-dev-key', wsHost: 'depin-soketi-dev.ghash.dev', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
-  {
-    // Production (api.deapi.ai)
-    match: (host) => host.includes('deapi.ai'),
-    ws: { wsKey: 'depin-api-prod-key', wsHost: 'soketi.deapi.ai', wsPort: 443, wsForceTLS: true, wsCluster: 'mt1' },
-  },
-];
-
-// Resolve the broadcasting/auth URL for a profile. Explicit wsAuthUrl wins;
-// otherwise derive from the apiUrl origin (auth lives at the ROOT, not /api/v2).
-export function resolveWsAuthUrl(profile: ConfigProfile): string {
-  if (profile.wsAuthUrl && profile.wsAuthUrl.trim()) return profile.wsAuthUrl.trim();
-  try {
-    return `${new URL(profile.apiUrl).origin}/broadcasting/auth`;
-  } catch {
-    return '';
-  }
-}
-
-// Fill in missing WebSocket fields from the matching environment preset so a
-// profile works out of the box. Never overwrites values the user has set.
+// Backfill the WebSocket fields with "not set". They are optional overrides:
+// the SDK discovers the realtime settings from GET /websocket, and only the
+// values a profile sets win over discovery (lib/realtime-config.ts). Port / TLS
+// only apply together with a host.
 function normalizeProfile(profile: ConfigProfile): ConfigProfile {
-  let host = '';
-  try {
-    host = new URL(profile.apiUrl).host;
-  } catch {
-    host = '';
-  }
-  const preset = host ? WS_PRESETS.find((p) => p.match(host))?.ws : undefined;
-
   return {
     ...profile,
     wsEnabled: profile.wsEnabled ?? true,
-    wsKey: profile.wsKey ?? preset?.wsKey ?? '',
-    wsHost: profile.wsHost ?? preset?.wsHost ?? '',
-    wsPort: profile.wsPort ?? preset?.wsPort ?? 443,
-    wsForceTLS: profile.wsForceTLS ?? preset?.wsForceTLS ?? true,
-    wsCluster: profile.wsCluster ?? preset?.wsCluster ?? 'mt1',
+    wsKey: profile.wsKey ?? '',
+    wsHost: profile.wsHost ?? '',
+    wsPort: profile.wsPort ?? 443,
+    wsForceTLS: profile.wsForceTLS ?? true,
+    wsCluster: profile.wsCluster ?? 'mt1',
     wsClientId: profile.wsClientId ?? '',
     wsAuthUrl: profile.wsAuthUrl ?? '',
+    oaiUrl: profile.oaiUrl ?? defaultOaiUrl(profile.apiUrl),
   };
 }
 
@@ -74,8 +43,9 @@ function normalizeProfile(profile: ConfigProfile): ConfigProfile {
 const DEFAULT_PROFILE: ConfigProfile = {
   id: 'default',
   name: 'Production',
-  apiUrl: 'https://api.deapi.ai/api/v2',
+  apiUrl: PRODUCTION_API_URL,
   apiToken: '',
+  oaiUrl: PRODUCTION_OAI_URL,
 };
 
 // Default full configuration
@@ -86,6 +56,9 @@ const DEFAULT_CONFIG_FULL: AppConfigFull = {
   pollingIntervalMs: 2000,
   maxPollingAttempts: 120,
   fallbackPollIntervalMs: 10000,
+  apiTransport: 'sdk',
+  sdkFillModelDefaults: true,
+  sdkRuntime: 'server',
 };
 
 // Check if config is old format (flat) or new format (with profiles)
@@ -117,6 +90,9 @@ function migrateOldConfig(oldConfig: OldConfig): AppConfigFull {
     pollingIntervalMs: oldConfig.pollingIntervalMs || DEFAULT_CONFIG_FULL.pollingIntervalMs,
     maxPollingAttempts: oldConfig.maxPollingAttempts || DEFAULT_CONFIG_FULL.maxPollingAttempts,
     fallbackPollIntervalMs: DEFAULT_CONFIG_FULL.fallbackPollIntervalMs,
+    apiTransport: DEFAULT_CONFIG_FULL.apiTransport,
+    sdkFillModelDefaults: DEFAULT_CONFIG_FULL.sdkFillModelDefaults,
+    sdkRuntime: DEFAULT_CONFIG_FULL.sdkRuntime,
   };
 }
 
@@ -139,19 +115,17 @@ export function loadFullConfig(): AppConfigFull {
       }
     }
 
-    // Backfill WebSocket defaults (presets) for every profile.
+    // Backfill the (optional) WebSocket override fields for every profile.
     config.profiles = config.profiles.map(normalizeProfile);
 
-    // Environment variables override active profile settings
+    // Environment variables override the active profile, in memory only
+    // (saveFullConfig never writes them to the file).
     if (config.profiles.length > 0) {
       const activeProfile = config.profiles.find(p => p.id === config.activeProfileId);
+      const env = envOverrides();
       if (activeProfile) {
-        if (process.env.DEAPI_API_TOKEN && process.env.DEAPI_API_TOKEN !== 'your_token_here') {
-          activeProfile.apiToken = process.env.DEAPI_API_TOKEN;
-        }
-        if (process.env.DEAPI_API_URL) {
-          activeProfile.apiUrl = process.env.DEAPI_API_URL;
-        }
+        if (env.apiToken) activeProfile.apiToken = env.apiToken;
+        if (env.apiUrl) activeProfile.apiUrl = env.apiUrl;
       }
     }
 
@@ -186,13 +160,68 @@ export function loadConfig(): AppConfig {
   return {
     apiUrl: activeProfile.apiUrl,
     apiToken: activeProfile.apiToken,
+    oaiUrl: activeProfile.oaiUrl ?? defaultOaiUrl(activeProfile.apiUrl),
     outputDir: fullConfig.outputDir,
     pollingIntervalMs: fullConfig.pollingIntervalMs,
     maxPollingAttempts: fullConfig.maxPollingAttempts,
+    apiTransport: fullConfig.apiTransport === 'raw' ? 'raw' : 'sdk',
+    sdkFillModelDefaults: fullConfig.sdkFillModelDefaults !== false,
+    sdkRuntime: fullConfig.sdkRuntime === 'browser' ? 'browser' : 'server',
   };
 }
 
-// Save full configuration
+// DEAPI_API_TOKEN / DEAPI_API_URL: they override the active profile when the
+// config is loaded and are never saved.
+export interface EnvOverrides {
+  apiToken?: string;
+  apiUrl?: string;
+}
+
+function envOverrides(): EnvOverrides {
+  const token = process.env.DEAPI_API_TOKEN;
+  return {
+    apiToken: token && token !== 'your_token_here' ? token : undefined,
+    apiUrl: process.env.DEAPI_API_URL || undefined,
+  };
+}
+
+// The profiles as stored in the file (no environment overrides).
+function storedProfiles(): ConfigProfile[] {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) return [];
+    const stored = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')) as { profiles?: unknown };
+    return Array.isArray(stored.profiles) ? (stored.profiles as ConfigProfile[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+// The config as it may be written: a value that came from the environment is
+// put back to what the file has for that profile (a profile that is not in
+// the file yet, e.g. a copy of the active one, gets no token). Checked for
+// every profile, since the overridden one need not be active any more (a
+// profile switch). A value a user enters that equals the environment's is
+// therefore not saved either; the environment wins for it anyway.
+export function withoutEnvOverrides(
+  config: AppConfigFull,
+  stored: ConfigProfile[],
+  env: EnvOverrides
+): AppConfigFull {
+  if (!env.apiToken && !env.apiUrl) return config;
+  const byId = new Map(stored.map((p) => [p.id, p]));
+  return {
+    ...config,
+    profiles: config.profiles.map((profile) => {
+      const inFile = byId.get(profile.id);
+      const out = { ...profile };
+      if (env.apiToken && profile.apiToken === env.apiToken) out.apiToken = inFile?.apiToken ?? '';
+      if (env.apiUrl && profile.apiUrl === env.apiUrl && inFile) out.apiUrl = inFile.apiUrl;
+      return out;
+    }),
+  };
+}
+
+// Save full configuration (never the DEAPI_API_TOKEN / DEAPI_API_URL values)
 export function saveFullConfig(config: AppConfigFull): AppConfigFull {
   try {
     // Ensure data directory exists
@@ -203,8 +232,11 @@ export function saveFullConfig(config: AppConfigFull): AppConfigFull {
 
     // Write atomically
     const tempPath = CONFIG_PATH + '.tmp';
-    fs.writeFileSync(tempPath, JSON.stringify(config, null, 2), 'utf-8');
+    const toWrite = withoutEnvOverrides(config, storedProfiles(), envOverrides());
+    fs.writeFileSync(tempPath, JSON.stringify(toWrite, null, 2), 'utf-8');
     fs.renameSync(tempPath, CONFIG_PATH);
+    // Profile or settings may have changed: rebuild SDK clients on next use.
+    invalidateDeapiClients();
 
     return config;
   } catch (error) {
@@ -285,6 +317,8 @@ export function updateProfile(profileId: string, updates: Partial<Omit<ConfigPro
   if (updates.wsCluster !== undefined) profile.wsCluster = updates.wsCluster;
   if (updates.wsClientId !== undefined) profile.wsClientId = updates.wsClientId;
   if (updates.wsAuthUrl !== undefined) profile.wsAuthUrl = updates.wsAuthUrl;
+  if (updates.webhookSecret !== undefined) profile.webhookSecret = updates.webhookSecret;
+  if (updates.oaiUrl !== undefined) profile.oaiUrl = updates.oaiUrl;
 
   saveFullConfig(fullConfig);
   return profile;
@@ -300,7 +334,9 @@ export function duplicateProfile(profileId: string): ConfigProfile {
     throw new Error(`Profile not found: ${profileId}`);
   }
 
-  const source = fullConfig.profiles[index];
+  // Copied as stored: not with the DEAPI_API_TOKEN / DEAPI_API_URL values the
+  // active profile has in memory.
+  const source = { ...fullConfig.profiles[index], ...storedProfiles().find((p) => p.id === profileId) };
   const copy: ConfigProfile = {
     ...source,
     id: generateProfileId(),

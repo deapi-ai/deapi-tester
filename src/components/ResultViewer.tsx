@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import { Copy, ExternalLink, Loader2, Check, Download } from 'lucide-react';
 import { JsonValue } from '@/lib/types';
+import { resultMediaUrl } from '@/lib/result-url';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface ResultViewerProps {
   resultUrl: string | null;
@@ -46,7 +48,7 @@ export function ResultViewer({ resultUrl, resultData, endpointId, jobId }: Resul
     setDownloadStatus(null);
 
     try {
-      const res = await fetch('/api/download', {
+      const res = await apiFetch('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jobId, resultUrl }),
@@ -77,7 +79,7 @@ export function ResultViewer({ resultUrl, resultData, endpointId, jobId }: Resul
           <div className="flex items-center justify-center bg-[var(--surface-inset)] rounded-lg p-2 min-h-[200px]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={resultUrl}
+              src={resultMediaUrl(resultUrl)}
               alt="Generated result"
               className="max-w-full max-h-[400px] rounded object-contain"
             />
@@ -88,7 +90,7 @@ export function ResultViewer({ resultUrl, resultData, endpointId, jobId }: Resul
         return resultUrl ? (
           <div className="flex items-center justify-center bg-[var(--surface-inset)] rounded-lg p-2">
             <video
-              src={resultUrl}
+              src={resultMediaUrl(resultUrl)}
               controls
               className="max-w-full max-h-[400px] rounded"
             />
@@ -98,7 +100,7 @@ export function ResultViewer({ resultUrl, resultData, endpointId, jobId }: Resul
       case 'audio':
         return resultUrl ? (
           <div className="bg-[var(--surface-inset)] rounded-lg p-4">
-            <audio src={resultUrl} controls className="w-full" />
+            <audio src={resultMediaUrl(resultUrl)} controls className="w-full" />
           </div>
         ) : null;
 
@@ -156,7 +158,7 @@ export function ResultViewer({ resultUrl, resultData, endpointId, jobId }: Resul
         {resultUrl && (resultType === 'image' || resultType === 'video' || resultType === 'audio') && (
           <div className="flex items-center gap-1">
             <a
-              href={resultUrl}
+              href={resultMediaUrl(resultUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="p-1.5 text-[var(--muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-2)] rounded transition-colors"

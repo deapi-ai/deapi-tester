@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { EndpointDefinition, JsonValue } from '@/lib/types';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface PriceCalculatorProps {
   endpoint: EndpointDefinition;
@@ -29,7 +30,7 @@ export function PriceCalculator({ endpoint, params }: PriceCalculatorProps) {
     setPrice(null);
 
     try {
-      const res = await fetch('/api/proxy', {
+      const res = await apiFetch('/api/proxy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

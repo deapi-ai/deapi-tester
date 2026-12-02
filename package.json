@@ -8,7 +8,7 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=18.18.0"
+    "node": ">=22"
   },
   "repository": {
     "type": "git",
@@ -31,15 +31,18 @@
   ],
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 127.0.0.1",
     "build": "next build",
-    "start": "next start",
-    "lint": "next lint"
+    "start": "next start -H 127.0.0.1",
+    "lint": "next lint",
+    "leak-check": "node scripts/leak-check.mjs",
+    "leak-check:all": "node scripts/leak-check.mjs --all",
+    "hooks:install": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
+    "@deapi/sdk": "^0.2.0",
     "lucide-react": "^0.563.0",
     "next": "^15.5.12",
-    "pusher-js": "^8.5.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },

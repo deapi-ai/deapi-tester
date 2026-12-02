@@ -2,8 +2,11 @@ services:
   deapi-tester:
     build: .
     container_name: deapi-tester
+    # Explicit: listen on all interfaces INSIDE the container (see Dockerfile).
+    command: ["npx", "next", "dev", "-H", "0.0.0.0", "-p", "3000"]
     ports:
-      - "1337:3000"
+      # Published on the host's loopback only: never reachable from the LAN.
+      - "127.0.0.1:1337:3000"
     volumes:
       - ./data:/app/data
       - ./output:/app/output

@@ -76,6 +76,11 @@ export interface EndpointDefinition {
   // form can produce, e.g. by duration alone). Its rows are logged as price
   // checks: the figure is a quote and nothing was charged.
   priceOnly?: boolean;
+  // 'oai' = the OpenAI-compatible API: `path` is relative to the profile's
+  // `oaiUrl` (e.g. https://oai.deapi.ai/v1), not to its `apiUrl`. Chat and its
+  // model list use client.chat (the client's `oaiBaseUrl`); transcription has no
+  // SDK method and is sent with client.http.request (lib/oai.ts).
+  api?: 'oai';
   params: EndpointParam[];
 }
 
@@ -90,7 +95,10 @@ export type EndpointGroup =
   | 'image-utils'
   | 'embeddings'
   | 'prompt-enhancement'
-  | 'utility';
+  | 'utility'
+  | 'web'
+  | 'oai'
+  | 'account';
 
 export interface EndpointGroupMeta {
   id: EndpointGroup;
@@ -158,6 +166,70 @@ export interface Job {
     negativePrompt?: string | null;
     negativePromptOriginal?: string | null;
   } | null;
+  // How the request went through the deAPI SDK (transport, typed method, SDK
+  // error details). Absent on jobs recorded before the SDK integration.
+  sdk?: SdkCallInfo;
+}
+
+// ── deAPI SDK transport ──────────────────────────────────────
+// `sdk`: each registry endpoint is sent through its typed SDK method
+// (client.images.generate, ...). `raw`: the generic proxy (client.request(),
+// client.http.request for a multipart body).
+export type ApiTransport = 'sdk' | 'raw';
+
+// Where the deAPI SDK runs: on the Next.js server (default) or in the page
+// (bring-your-own-key style: the browser talks to deAPI directly).
+export type SdkRuntime = 'server' | 'browser';
+
+// A typed SDK error (or a local SDK validation error), for the inspector.
+export interface SdkErrorInfo {
+  className: string;               // e.g. ValidationError, InsufficientBalanceError, Error
+  message: string;
+  code?: string;                   // API error `code`, when sent
+  statusCode?: number;
+  errors?: Record<string, string[]>; // ValidationError field errors
+  // True when the SDK rejected the call before sending anything (no HTTP request).
+  local: boolean;
+}
+
+// A request the SDK made besides the endpoint call itself (e.g. the model
+// catalogue it reads for fillModelDefaults).
+export interface SdkExtraRequest {
+  method: string;
+  url: string;
+  status?: number;
+}
+
+export interface SdkCallInfo {
+  transport: ApiTransport;
+  // Where the SDK ran (absent on older jobs = server).
+  runtime?: SdkRuntime;
+  // The SDK method that was called, e.g. "client.images.generate", or
+  // "client.request" / "client.http.request" for the generic proxy / endpoints
+  // without a typed method.
+  method: string;
+  // Why no typed method was used (raw transport, or no SDK method for the endpoint).
+  rawReason?: string;
+  fillModelDefaults?: boolean;
+  error?: SdkErrorInfo;
+  extraRequests?: SdkExtraRequest[];
+  // Body fields the SDK added (e.g. filled from the model card) / form fields it did not send.
+  addedFields?: string[];
+  droppedFields?: string[];
+}
+
+// A webhook delivery received at /api/webhooks/deapi (data/webhooks.json).
+export interface WebhookRecord {
+  id: string;
+  receivedAt: string;
+  verified: boolean;
+  profileName?: string;            // profile whose webhookSecret verified it
+  error?: string;                  // why verification / parsing failed
+  event?: string;                  // job.completed, job.failed, ...
+  deliveryId?: string;
+  requestId?: string;              // data.job_request_id
+  status?: string;                 // data.status
+  payload: JsonValue;              // the body (parsed JSON, or a text snippet)
 }
 
 // Configuration Profile (for multiple API keys/environments)
@@ -169,13 +241,20 @@ export interface ConfigProfile {
   // WebSocket (Pusher/soketi) realtime config — per environment. Non-secret,
   // so these are safe to expose to the client (the API token is NOT).
   wsEnabled?: boolean;             // use WebSocket as the primary status source
-  wsKey?: string;                  // Pusher app key, e.g. "depin-api-prod-key"
+  wsKey?: string;                  // Pusher app key override (empty = discovered)
   wsHost?: string;                 // e.g. "soketi.deapi.ai"
   wsPort?: number;                 // e.g. 443
   wsForceTLS?: boolean;            // wss
   wsCluster?: string;              // Pusher cluster (cosmetic for self-hosted), e.g. "mt1"
   wsClientId?: string;             // private channel id: private-client.{id} (from dashboard)
   wsAuthUrl?: string;              // broadcasting/auth URL; blank = derive from apiUrl origin
+  // Secret that signs webhook deliveries for this profile (verified by
+  // /api/webhooks/deapi). Secret like the token: masked in config responses.
+  webhookSecret?: string;
+  // Base URL of the OpenAI-compatible API for this environment (e.g.
+  // https://oai.deapi.ai/v1), used by the "OpenAI-compatible" endpoints with
+  // the same API token. Blank = those endpoints are unavailable.
+  oaiUrl?: string;
 }
 
 // Full configuration with multiple profiles
@@ -186,15 +265,22 @@ export interface AppConfigFull {
   pollingIntervalMs: number;       // default 2000 (legacy; submit-time price/poll spacing)
   maxPollingAttempts: number;      // default 120 — caps reconciliation ticks per job
   fallbackPollIntervalMs: number;  // default 10000 — reconciliation poll cadence (WS is primary)
+  apiTransport: ApiTransport;      // default 'sdk' — typed SDK methods vs generic HTTP proxy
+  sdkFillModelDefaults: boolean;   // default true — SDK `fillModelDefaults` in sdk transport
+  sdkRuntime: SdkRuntime;          // default 'server' — where the SDK runs (server or the page)
 }
 
 // Flat configuration (for backward compatibility with existing code)
 export interface AppConfig {
   apiUrl: string;
   apiToken: string;
+  oaiUrl: string;                  // '' when the profile has none
   outputDir: string;
   pollingIntervalMs?: number;      // default 2000
   maxPollingAttempts?: number;     // default 120 (4 minutes)
+  apiTransport: ApiTransport;
+  sdkFillModelDefaults: boolean;
+  sdkRuntime: SdkRuntime;
 }
 
 // Model data from deAPI /models endpoint
@@ -339,9 +425,9 @@ export interface VideoDescriptionEvent {
   start: number;
   end: number;
   description: string;
-  // How many overlapping windows saw this independently (2+) before it was
-  // combined into one event — a confidence signal. Absent = seen once.
-  merged?: number;
+  // Merged from overlapping windows — a confidence signal. A count (how many
+  // windows saw it independently, 2+) or a plain flag. Absent = seen once.
+  merged?: number | boolean;
   // Seconds from its window's nearer edge — less context on one side.
   edge_distance?: number;
 }

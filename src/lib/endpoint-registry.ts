@@ -1,3 +1,4 @@
+import { SYNC_TRANSCRIPTION_MODEL } from '@deapi/sdk';
 import { EndpointDefinition, EndpointGroupMeta, EndpointParam, Job } from './types';
 import { ENHANCEMENT_TYPE_OPTIONS } from './prompt-enhancement';
 
@@ -71,6 +72,24 @@ export const ENDPOINT_GROUPS: EndpointGroupMeta[] = [
     icon: '⚙️',
     description: 'Balance, models, job results',
   },
+  {
+    id: 'web',
+    label: 'Web Search',
+    icon: '🌐',
+    description: 'Search the web, read known pages',
+  },
+  {
+    id: 'oai',
+    label: 'OpenAI-compatible',
+    icon: '🧩',
+    description: 'Chat and transcription on the OpenAI-compatible API (profile OAI URL)',
+  },
+  {
+    id: 'account',
+    label: 'Account & Keys',
+    icon: '🔑',
+    description: 'Account, usage, payments, API keys (admin keys only)',
+  },
 ];
 
 // ============================================================
@@ -104,6 +123,112 @@ const modelSelectParam = (): EndpointParam => ({
   type: 'select',
   required: true,
   description: 'AI model to use for generation',
+});
+
+// Model of the synchronous transcription endpoints: typed, because GET /models
+// never lists sync transcription models (see the endpoints below). Prefilled
+// with the SDK's default model id (SYNC_TRANSCRIPTION_MODEL), which is what the
+// SDK sends when the field is left empty.
+const syncModelParam = (): EndpointParam => ({
+  name: 'model',
+  label: 'Model',
+  type: 'text',
+  required: true,
+  default: SYNC_TRANSCRIPTION_MODEL,
+  description: 'Sync transcription model id (the SDK default is prefilled). It is not in the model list: the API leaves sync models out.',
+});
+
+// Webhook fields of a job endpoint. Both optional. The SDK refuses a secret
+// without a URL, or a URL that is not https, before sending; every other rule
+// (the secret's length, ...) is the API's (a 422 states it).
+const webhookParams = (): EndpointParam[] => [
+  {
+    name: 'webhook_url',
+    label: 'Webhook URL',
+    type: 'text',
+    required: false,
+    placeholder: 'https://your-public-host/api/webhooks/deapi',
+    description:
+      'HTTPS URL that receives job events. To receive them in this tester, expose it publicly (e.g. a tunnel) and point it at /api/webhooks/deapi.',
+  },
+  {
+    name: 'webhook_secret',
+    label: 'Webhook Secret',
+    type: 'text',
+    required: false,
+    placeholder: 'A long random string',
+    description: 'Signs this job\'s webhook deliveries (requires Webhook URL; the API states its length rules). Set the same value as the profile\'s webhook secret to verify them here.',
+  },
+];
+
+// Query of the account / key usage endpoints.
+const usageParams = (withKeyGrouping: boolean): EndpointParam[] => [
+  {
+    name: 'from',
+    label: 'From',
+    type: 'text',
+    required: false,
+    placeholder: '2026-01-01',
+    description: 'Start of the window (ISO 8601 date or datetime)',
+  },
+  {
+    name: 'to',
+    label: 'To',
+    type: 'text',
+    required: false,
+    placeholder: '2026-01-31',
+    description: 'End of the window (ISO 8601 date or datetime)',
+  },
+  {
+    name: 'group_by',
+    label: 'Group By',
+    type: 'select',
+    required: false,
+    options: [
+      { value: '', label: '(none)' },
+      { value: 'day', label: 'day' },
+      { value: 'hour', label: 'hour' },
+      ...(withKeyGrouping ? [{ value: 'key', label: 'key' }] : []),
+      { value: 'type', label: 'type' },
+      { value: 'model', label: 'model' },
+    ],
+    description: 'Group the report rows',
+  },
+];
+
+// Pagination of the account list endpoints.
+const pageParams = (): EndpointParam[] => [
+  {
+    name: 'page',
+    label: 'Page',
+    type: 'number',
+    required: false,
+    min: 1,
+    step: 1,
+    placeholder: '1',
+    description: 'Page number',
+  },
+  {
+    name: 'limit',
+    label: 'Limit',
+    type: 'number',
+    required: false,
+    min: 1,
+    max: 100,
+    step: 1,
+    placeholder: '50',
+    description: 'Items per page (max 100)',
+  },
+];
+
+const keyIdParam = (): EndpointParam => ({
+  name: 'key_id',
+  label: 'Key ID',
+  type: 'text',
+  required: true,
+  isPathParam: true,
+  placeholder: '123',
+  description: 'API key id (see List Keys)',
 });
 
 const seedParam = (): EndpointParam => ({
@@ -180,7 +305,7 @@ const transcriptionParams = (opts?: { urlSource?: boolean }): EndpointParam[] =>
     type: 'boolean',
     required: false,
     default: false,
-    description: 'Return times for each unit. Implied when Diarize is on.',
+    description: 'Return times for each unit. Diarize or a Timestamp Level turns it on (the SDK sends include_ts: true).',
   },
   {
     name: 'ts_level',
@@ -299,7 +424,7 @@ const videoDescriptionParams = (opts?: {
 // ENDPOINT DEFINITIONS
 // ============================================================
 
-export const ENDPOINTS: EndpointDefinition[] = [
+const REGISTRY: EndpointDefinition[] = [
   // ── Image Generation ──────────────────────────────────────
   {
     id: 'txt2img',
@@ -964,6 +1089,68 @@ export const ENDPOINTS: EndpointDefinition[] = [
     ],
   },
 
+  // Synchronous transcription: fast transcription for short audio clips. The
+  // transcript (and the charged `price`) come back in the response itself, so
+  // there is no job to track. The length / size limits are the API's and may
+  // change: a clip over them gets a 422 on `source_file` that states the
+  // current limit — longer audio goes to Audio File to Text. A 404, or a 422 on
+  // `model`, means fast transcription is not available for the request (the
+  // proxy adds that to the API's message). Check Price quotes the clip itself
+  // (`/sync/price` with the file), like every other form.
+  //
+  // The model is typed, not picked: GET /models leaves sync transcription
+  // models out on purpose (they are served by this endpoint only), even for
+  // accounts with access, so a model dropdown would always be empty.
+  {
+    id: 'audiofile2txt-sync',
+    // Same name as the job-based form: the `sync` badge tells them apart.
+    name: 'Audio File to Text',
+    group: 'transcription',
+    method: 'POST',
+    path: '/audio/transcriptions/sync',
+    description:
+      'Fast transcription for short audio clips: the transcript is in the response (no job, no polling). Longer audio gets a 422 stating the limit — use Audio File to Text.',
+    contentType: 'multipart',
+    isAsync: false,
+    hasPriceCalc: true,
+    priceCalcPath: '/audio/transcriptions/sync/price',
+    inferenceType: 'audio_sync2text',
+    params: [
+      {
+        name: 'source_file',
+        label: 'Audio File',
+        type: 'file',
+        required: true,
+        // Browser voice notes are WebM / MP4 containers.
+        accept: 'audio/*,video/webm,video/mp4',
+        description: 'A short clip. Over the API limit: 422 on source_file (the message states the limit).',
+      },
+      syncModelParam(),
+      {
+        name: 'include_ts',
+        label: 'Include Timestamps',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'Return segments with times.',
+      },
+      {
+        name: 'ts_level',
+        label: 'Timestamp Level',
+        type: 'select',
+        required: false,
+        default: 'segment',
+        options: [
+          { value: 'segment', label: 'Segment' },
+          { value: 'word', label: 'Word' },
+        ],
+        optionsFromModel: 'timestamp_levels',
+        visibleWhen: [{ field: 'include_ts', values: ['true'] }],
+        description: 'Word = one segment for the clip with per-word times. Sent only with timestamps (a level always means include_ts: true).',
+      },
+    ],
+  },
+
   // ── Video Description ─────────────────────────────────────
   // One API path for both sources, like transcription: deAPI resolves
   // video2desc vs video_file2desc from whether video_url or video_file is sent,
@@ -1295,6 +1482,19 @@ export const ENDPOINTS: EndpointDefinition[] = [
   },
 
   {
+    id: 'websocket-config',
+    name: 'WebSocket Config',
+    group: 'utility',
+    method: 'GET',
+    path: '/websocket',
+    description: 'Realtime connection settings of this key (client id, channel, WebSocket server, auth endpoint)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
     id: 'request-status',
     name: 'Get Job Result',
     group: 'utility',
@@ -1316,7 +1516,517 @@ export const ENDPOINTS: EndpointDefinition[] = [
       },
     ],
   },
+
+  // ── Web Search ────────────────────────────────────────────
+  // Synchronous: results and the charged `cost` are in the response, so the
+  // row completes at once and its panel lists each page with its status
+  // (lib/web.ts builds the body from these flat fields). Both have a free
+  // quote (Check Price) that takes the same body. Beta: accounts without web
+  // search get a 404.
+  {
+    id: 'web-search',
+    name: 'Web Search',
+    group: 'web',
+    method: 'POST',
+    path: '/web/search',
+    description:
+      'Beta. Ranked web results in the response, optionally with each page\'s text, excerpts and summary. Charged only for a completed call; accounts without web search get 404.',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: true,
+    priceCalcPath: '/web/search/price',
+    params: [
+      {
+        name: 'query',
+        label: 'Query',
+        type: 'textarea',
+        required: true,
+        placeholder: 'What to search for, in natural language',
+      },
+      {
+        name: 'goal',
+        label: 'Goal',
+        type: 'textarea',
+        required: false,
+        placeholder: 'What the results are for (helps ranking; not searched for)',
+      },
+      {
+        name: 'mode',
+        label: 'Mode',
+        type: 'select',
+        required: false,
+        default: 'balanced',
+        options: [
+          { value: 'balanced', label: 'balanced' },
+          { value: 'quick', label: 'quick' },
+        ],
+        description: 'quick = faster and cheaper; no summary, no freshness.',
+      },
+      {
+        name: 'limit',
+        label: 'Limit',
+        type: 'number',
+        required: false,
+        default: 5,
+        min: 1,
+        step: 1,
+        description: 'Maximum number of results. Above 10 costs more per result.',
+      },
+      {
+        name: 'text',
+        label: 'Text',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'The page as clean text.',
+      },
+      {
+        name: 'text_max_length',
+        label: 'Text Max Length',
+        type: 'number',
+        required: false,
+        min: 1,
+        step: 1000,
+        placeholder: 'API default',
+        visibleWhen: [{ field: 'text', values: ['true'] }],
+        description: 'Cap on the text length, in characters. Empty = the API default.',
+      },
+      {
+        name: 'excerpts',
+        label: 'Excerpts',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'The most relevant passages.',
+      },
+      {
+        name: 'excerpts_query',
+        label: 'Excerpts Query',
+        type: 'text',
+        required: false,
+        visibleWhen: [{ field: 'excerpts', values: ['true'] }],
+        description: 'What the passages should be about. Default: the search query.',
+      },
+      {
+        name: 'summary',
+        label: 'Summary',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'An AI-written summary of each page. Not in quick mode (422). Billed per result.',
+      },
+      {
+        name: 'summary_query',
+        label: 'Summary Query',
+        type: 'text',
+        required: false,
+        visibleWhen: [{ field: 'summary', values: ['true'] }],
+        description: 'A question to focus the summary on.',
+      },
+      {
+        name: 'freshness_hours',
+        label: 'Freshness (hours)',
+        type: 'number',
+        required: false,
+        min: 0,
+        step: 1,
+        placeholder: 'stored copy OK',
+        description: 'Fetch a page again when its stored copy is older than this; 0 = always live. Not in quick mode (422).',
+      },
+      {
+        name: 'only_domains',
+        label: 'Only Domains',
+        type: 'text',
+        required: false,
+        placeholder: 'arxiv.org, docs.deapi.ai',
+        description: 'Bare hostnames, comma-separated (no scheme, path or wildcard).',
+      },
+      {
+        name: 'skip_domains',
+        label: 'Skip Domains',
+        type: 'text',
+        required: false,
+        placeholder: 'example.com',
+        description: 'Bare hostnames, comma-separated.',
+      },
+      {
+        name: 'published_after',
+        label: 'Published After',
+        type: 'text',
+        required: false,
+        placeholder: 'YYYY-MM-DD',
+      },
+      {
+        name: 'published_before',
+        label: 'Published Before',
+        type: 'text',
+        required: false,
+        placeholder: 'YYYY-MM-DD',
+      },
+      {
+        name: 'country',
+        label: 'Country',
+        type: 'text',
+        required: false,
+        placeholder: 'US',
+        description: 'ISO 3166-1 alpha-2. A ranking preference, not a filter.',
+      },
+    ],
+  },
+
+  {
+    id: 'web-contents',
+    name: 'Web Contents',
+    group: 'web',
+    method: 'POST',
+    path: '/web/contents',
+    description:
+      'Beta. Read known pages: text, excerpts and/or summary per URL, in order. Each page has a status; pages that are not ok are not charged. Accounts without web search get 404.',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: true,
+    priceCalcPath: '/web/contents/price',
+    params: [
+      {
+        name: 'urls',
+        label: 'URLs',
+        type: 'textarea',
+        required: true,
+        placeholder: 'https://deapi.ai\nhttps://deapi.ai/nonexistent-page',
+        description: 'One http(s) URL per line, no duplicates.',
+      },
+      {
+        name: 'text',
+        label: 'Text',
+        type: 'boolean',
+        required: false,
+        default: true,
+        description: 'The page as clean text.',
+      },
+      {
+        name: 'text_max_length',
+        label: 'Text Max Length',
+        type: 'number',
+        required: false,
+        min: 1,
+        step: 1000,
+        placeholder: 'API default',
+        visibleWhen: [{ field: 'text', values: ['true'] }],
+        description: 'Cap on the text length, in characters. Empty = the API default.',
+      },
+      {
+        name: 'excerpts',
+        label: 'Excerpts',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'The most relevant passages.',
+      },
+      {
+        name: 'excerpts_query',
+        label: 'Excerpts Query',
+        type: 'text',
+        required: false,
+        visibleWhen: [{ field: 'excerpts', values: ['true'] }],
+        description: 'What the passages should be about.',
+      },
+      {
+        name: 'summary',
+        label: 'Summary',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'An AI-written summary of each page.',
+      },
+      {
+        name: 'summary_query',
+        label: 'Summary Query',
+        type: 'text',
+        required: false,
+        visibleWhen: [{ field: 'summary', values: ['true'] }],
+        description: 'A question to focus the summary on.',
+      },
+      {
+        name: 'freshness_hours',
+        label: 'Freshness (hours)',
+        type: 'number',
+        required: false,
+        min: 0,
+        step: 1,
+        placeholder: 'stored copy OK',
+        description: 'Fetch a page again when its stored copy is older than this; 0 = always live.',
+      },
+    ],
+  },
+
+  // ── OpenAI-compatible API ─────────────────────────────────
+  // Sent to the profile's `oaiUrl` with the same token (lib/oai.ts). Model ids
+  // here are typed, not picked: the OAI catalogue (chat models included) is
+  // its own GET /models, not the native model list.
+  {
+    id: 'oai-models',
+    name: 'Models (OpenAI-compatible)',
+    group: 'oai',
+    method: 'GET',
+    path: '/models',
+    description: 'The OpenAI-compatible model list for this key: chat models with pricing, plus media models.',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [],
+  },
+
+  {
+    id: 'oai-chat',
+    name: 'Chat Completion',
+    group: 'oai',
+    method: 'POST',
+    path: '/chat/completions',
+    description:
+      'One chat turn. The inspector checks the cost: without streaming usage.cost must equal the X-DeAPI-Cost header; with streaming usage.cost comes in the final usage chunk (no header).',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [
+      {
+        name: 'model',
+        label: 'Model',
+        type: 'text',
+        required: true,
+        placeholder: 'seed-2.0-mini',
+        description: 'A chat model id from Models (OpenAI-compatible). Pick a cheap one for tests.',
+      },
+      {
+        name: 'message',
+        label: 'Message',
+        type: 'textarea',
+        required: true,
+        default: 'Say hello in three words.',
+        description: 'Sent as the user message.',
+      },
+      {
+        name: 'system',
+        label: 'System',
+        type: 'textarea',
+        required: false,
+        description: 'Optional system message.',
+      },
+      {
+        name: 'max_tokens',
+        label: 'Max Tokens',
+        type: 'number',
+        required: false,
+        default: 32,
+        min: 1,
+        step: 1,
+        description: 'Includes reasoning tokens: too small a cap can leave the answer empty.',
+      },
+      {
+        name: 'reasoning_effort',
+        label: 'Reasoning Effort',
+        type: 'select',
+        required: false,
+        // No default: left on "Select...", nothing is sent and the model uses
+        // its own default. Models take different subsets (a value the model
+        // does not take is a 400 `unsupported_value` that lists the ones it does).
+        options: [
+          { value: 'none', label: 'none' },
+          { value: 'minimal', label: 'minimal' },
+          { value: 'low', label: 'low' },
+          { value: 'medium', label: 'medium' },
+          { value: 'high', label: 'high' },
+          { value: 'xhigh', label: 'xhigh' },
+          { value: 'max', label: 'max' },
+        ],
+        description: 'Not selected = the model\'s default. none or a low value keeps a test cheap on most models; a value the model does not take gets a 400 that lists the ones it does.',
+      },
+      {
+        name: 'stream',
+        label: 'Stream',
+        type: 'boolean',
+        required: false,
+        default: false,
+        description: 'Server-sent events; the tester asks for the final usage chunk and assembles the text.',
+      },
+    ],
+  },
+
+  {
+    id: 'oai-transcriptions',
+    name: 'Transcription (OpenAI-compatible)',
+    group: 'oai',
+    method: 'POST',
+    path: '/audio/transcriptions',
+    description:
+      'OpenAI-shaped transcription. Expected today: the sync model is not served on this route yet and answers 404 model_not_found; job-based transcription models work. Cost: usage.cost and the X-DeAPI-Cost header.',
+    contentType: 'multipart',
+    isAsync: false,
+    hasPriceCalc: false,
+    api: 'oai',
+    params: [
+      {
+        name: 'file',
+        label: 'Audio File',
+        type: 'file',
+        required: true,
+        accept: 'audio/*,video/webm,video/mp4',
+      },
+      {
+        name: 'model',
+        label: 'Model',
+        type: 'text',
+        required: true,
+        description: 'A transcription model id from Models (OpenAI-compatible).',
+      },
+      {
+        name: 'response_format',
+        label: 'Response Format',
+        type: 'select',
+        required: false,
+        default: 'verbose_json',
+        options: [
+          { value: 'json', label: 'json' },
+          { value: 'text', label: 'text' },
+          { value: 'verbose_json', label: 'verbose_json' },
+        ],
+      },
+      {
+        name: 'timestamp_granularities[]',
+        label: 'Timestamp Granularity',
+        type: 'select',
+        required: false,
+        options: [
+          { value: 'segment', label: 'segment' },
+          { value: 'word', label: 'word' },
+        ],
+        description: 'word adds top-level words[] to verbose_json.',
+      },
+      {
+        name: 'language',
+        label: 'Language',
+        type: 'text',
+        required: false,
+        placeholder: 'auto',
+        description: 'ISO-639-1 hint. Has no effect on models that detect the language themselves.',
+      },
+    ],
+  },
+
+  // ── Account & keys (GET only; ADMIN keys — an API-role key gets 403) ──
+  {
+    id: 'account',
+    name: 'Account',
+    group: 'account',
+    method: 'GET',
+    path: '/account',
+    description: 'Account details',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
+    id: 'account-usage',
+    name: 'Account Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/account/usage',
+    description: 'Usage report for the whole account',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: usageParams(true),
+  },
+
+  {
+    id: 'account-payments',
+    name: 'Payments',
+    group: 'account',
+    method: 'GET',
+    path: '/account/payments',
+    description: 'Payment history (paginated)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: pageParams(),
+  },
+
+  {
+    id: 'key-current',
+    name: 'Current Key',
+    group: 'account',
+    method: 'GET',
+    path: '/key',
+    description: 'The API key making the request',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [],
+  },
+
+  {
+    id: 'key-current-usage',
+    name: 'Current Key Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/key/usage',
+    description: 'Usage report for the API key making the request',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: usageParams(false),
+  },
+
+  {
+    id: 'keys-list',
+    name: 'List Keys',
+    group: 'account',
+    method: 'GET',
+    path: '/keys',
+    description: 'All API keys of the account (paginated)',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: pageParams(),
+  },
+
+  {
+    id: 'key-get',
+    name: 'Get Key',
+    group: 'account',
+    method: 'GET',
+    path: '/keys/{key_id}',
+    description: 'One API key by id',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [keyIdParam()],
+  },
+
+  {
+    id: 'key-usage',
+    name: 'Key Usage',
+    group: 'account',
+    method: 'GET',
+    path: '/keys/{key_id}/usage',
+    description: 'Usage report for one API key',
+    contentType: 'json',
+    isAsync: false,
+    hasPriceCalc: false,
+    params: [keyIdParam(), ...usageParams(false)],
+  },
 ];
+
+// Every async job endpoint takes the optional webhook fields. Added here rather
+// than per entry so a new job endpoint gets them automatically.
+export const ENDPOINTS: EndpointDefinition[] = REGISTRY.map((endpoint) =>
+  endpoint.isAsync && !endpoint.priceOnly
+    ? { ...endpoint, params: [...endpoint.params, ...webhookParams()] }
+    : endpoint
+);
 
 // Helper: get endpoints by group
 export function getEndpointsByGroup(group: string): EndpointDefinition[] {
@@ -1332,9 +2042,17 @@ export function getEndpointById(id: string): EndpointDefinition | undefined {
 // The proxy stores the API path without its leading slash (e.g. "aud2video",
 // "videos/upscales"), which often differs from the registry id (e.g. "audio2video",
 // "vid-upscale"). Used to map a history job back to its endpoint definition.
+// The path a job row stores for an endpoint (no leading slash). OpenAI-compatible
+// endpoints are prefixed with "oai/": their paths (/models, /audio/transcriptions)
+// collide with the native API's.
+export function jobPathOf(endpoint: Pick<EndpointDefinition, 'path' | 'api'>, path: string = endpoint.path): string {
+  const bare = path.replace(/^\//, '');
+  return endpoint.api === 'oai' ? `oai/${bare}` : bare;
+}
+
 export function getEndpointByApiPath(apiPath: string): EndpointDefinition | undefined {
   const normalized = apiPath.replace(/^\//, '');
-  const byPath = ENDPOINTS.find(e => e.path.replace(/^\//, '') === normalized);
+  const byPath = ENDPOINTS.find(e => jobPathOf(e) === normalized);
   if (byPath) return byPath;
   // Price-check jobs store the /price path they called — map them back to the
   // endpoint they priced so the row can be duplicated into the same form. A few
@@ -1360,7 +2078,7 @@ export function getEndpointForJob(
   const normalized = job.endpointId.replace(/^\//, '');
   const candidates = ENDPOINTS.filter(
     e =>
-      e.path.replace(/^\//, '') === normalized ||
+      jobPathOf(e) === normalized ||
       e.priceCalcPath?.replace(/^\//, '') === normalized
   );
   if (candidates.length > 1) {

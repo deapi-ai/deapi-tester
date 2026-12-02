@@ -53,3 +53,15 @@ next-env.d.ts
 
 # local vscode settings
 .vscode/settings.json
+
+# Visual Studio cache
+.vs/
+
+# env files (any variant; the committed examples stay tracked)
+.env*
+!.env.example
+!.env.local.example
+
+# packed npm tarballs and other editors
+*.tgz
+.idea/

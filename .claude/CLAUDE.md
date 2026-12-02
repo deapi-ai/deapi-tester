@@ -21,10 +21,16 @@ deapi-tester/
 │   │   ├── layout.tsx                  # Root layout (theme flash prevention)
 │   │   ├── globals.css                 # Global styles, CSS variables, theme defs
 │   │   ├── api/
-│   │   │   ├── proxy/route.ts          # Proxy to deAPI (adds auth, logs)
+│   │   │   ├── proxy/route.ts          # Proxy to deAPI (adds auth, logs; sdk or raw transport)
+│   │   │   ├── webhooks/deapi/route.ts # Receive webhooks (SDK constructEvent signature check)
+│   │   │   ├── events/route.ts         # SSE stream of realtime job status (SDK Realtime)
+│   │   │   ├── websocket-config/route.ts # Discovered realtime settings (client.websocketConfig), Client ID masked
+│   │   │   ├── result/parsed/route.ts  # Transcripts / video descriptions parsed by the SDK
 │   │   │   ├── poll/[id]/route.ts      # SSE stream for job status
 │   │   │   ├── endpoints/route.ts      # GET endpoint registry
-│   │   │   ├── history/route.ts        # CRUD job history
+│   │   │   ├── history/route.ts        # CRUD job history (PUT/PATCH: jobs written by the page in browser mode)
+│   │   │   ├── browser-credentials/route.ts # Token for the in-page SDK: browser mode + local same-origin only
+│   │   │   ├── uploads/route.ts        # Persist a browser-mode request's files (uploads/[name] serves them)
 │   │   │   ├── config/route.ts         # GET/PUT configuration
 │   │   │   ├── models/route.ts         # Proxy to deAPI /models
 │   │   │   ├── balance/route.ts        # Proxy to deAPI /balance
@@ -32,7 +38,24 @@ deapi-tester/
 │   ├── lib/
 │   │   ├── endpoint-registry.ts        # All deAPI endpoint definitions
 │   │   ├── storage.ts                  # JSON file operations
-│   │   ├── deapi-client.ts             # HTTP client for deAPI
+│   │   ├── deapi-sdk.ts                # Server-only SDK bridge: shared clients, AsyncLocalStorage recorder routing
+│   │   ├── sdk-traffic.ts              # Isomorphic: recording fetch, masking, SDK error helpers, profile -> base URL
+│   │   ├── request-engine.ts           # Isomorphic /api/proxy flow (server route AND the page in browser mode)
+│   │   ├── results-core.ts             # Isomorphic models / parsed-result cores
+│   │   ├── browser-sdk.ts              # "SDK runs on: browser": in-page SDK runtime, apiFetch() drop-in
+│   │   ├── local-request.ts            # Is a request local? (middleware, browser-credentials)
+│   │   ├── request-gate.ts             # What the middleware serves: local only, no cross-site writes (CSRF)
+│   │   ├── credentials-policy.ts       # Who gets the token for browser mode (self-checked)
+│   │   ├── sdk-dispatch.ts             # Registry endpoint -> typed SDK method (sdk transport)
+│   │   ├── oai.ts                      # OpenAI-compatible endpoints (`api: 'oai'`): chat body, SSE, cost check
+│   │   ├── web.ts                      # Web search / contents: form -> body, per-page results (JobWebResults)
+│   │   ├── proxy-sdk.ts                # Run a typed SDK call, report request/response/SDK error
+│   │   ├── webhook-storage.ts          # Received webhook deliveries (data/webhooks.json)
+│   │   ├── realtime-hub.ts             # Server-side SDK Realtime session for the active profile
+│   │   ├── realtime-config.ts          # Profile -> realtime overrides (the SDK discovers the rest)
+│   │   ├── websocket-discovery.ts      # Isomorphic client.websocketConfig() core for Settings
+│   │   ├── route-core.ts               # SDK-first balance / job-status logic (self-checked)
+│   │   ├── result-url.ts               # resultMediaUrl(): results go through /api/result, never direct
 │   │   ├── config.ts                   # Configuration management
 │   │   ├── types.ts                    # Shared types
 │   │   ├── constants.ts                # Shared constants (status colors, icons)
@@ -112,12 +135,37 @@ deapi-tester/
 - Keep components under ~300 lines; split if larger
 
 ## Architecture Rules
-- Frontend NEVER communicates directly with deAPI — always through backend proxy
+- Nothing reaches deAPI or its storage except through the SDK: in server mode the browser only calls
+  `/api/...` (results via `/api/result`), server code has no bare `fetch()` outside the SDK bridge
+  (`src/lib/deapi-sdk.ts`, `src/lib/sdk-traffic.ts`; `node scripts/check-no-bypass.mjs`).
+  `src/middleware.ts` (rules in `src/lib/request-gate.ts`) serves only `POST /api/webhooks/deapi` to
+  non-localhost requests and refuses state-changing requests made by another site's page (CSRF:
+  `Sec-Fetch-Site` cross-site / same-site, or an `Origin` host != `Host`); `node scripts/check-csrf.mjs`.
+- "SDK runs on" (`sdkRuntime`): `server` (default) or `browser`. UI code calls deAPI-backed routes
+  with `apiFetch()` (lib/browser-sdk), which in browser mode runs the same isomorphic cores
+  (request-engine, route-core, results-core) with an in-page SDK client. Keep those cores free of
+  Node-only imports; server-only code goes in deapi-sdk.ts / the route files. The in-page client
+  records through sdk-traffic's TrafficRecorder (inspector, masking); components never build a
+  DeapiClient; only `src/lib/browser-*.ts` may pass `dangerouslyAllowBrowser`. Media elements and
+  result links always use `resultMediaUrl()` -> `/api/result` (server SDK `downloadStream`), in
+  both modes; in browser mode Download uses the in-page `client.download` and the server only
+  saves the bytes. The token reaches the page only via
+  `/api/browser-credentials` (lib/credentials-policy.ts). All of it: `check-no-bypass.mjs`.
+- In server mode (default) the frontend never talks to deAPI directly — always through the backend routes
 - Proxy adds auth header, logs request/response to history
 - Job status polling via Server-Sent Events (SSE) from backend to frontend
+- Realtime needs only the API key: `client.realtime(clientId?, overrides)` discovers the client id,
+  channel, WebSocket server, app key and auth endpoint (`GET /websocket`). Profile WebSocket fields
+  are optional overrides; pass only the ones a profile sets (`realtimeArgsOf`). `wsEnabled: false`
+  is the only way realtime is off. Never send the page a Client ID the profile does not set.
 - Endpoint Registry defines form STRUCTURE only (field names, types, required) — NO hardcoded values
 - All model data (slugs, limits, defaults, voices, languages) comes from `/api/models` → `ModelsContext`
 - Adding new endpoint = adding entry in registry (one file)
+- OpenAI-compatible endpoints (`api: 'oai'` in the registry) go to the profile's `oaiUrl` with the same
+  token: chat and its model list through `client.chat` (the client's `oaiBaseUrl`), transcription through
+  `client.http.request` (no SDK method; listed in `RAW_ENDPOINTS`). Their job
+  rows are stored as `oai/<path>` (`jobPathOf`), since `/models` and `/audio/transcriptions` also
+  exist on the native API
 - Adding new model to deAPI = ZERO code changes (auto-discovered via /models API)
 
 ## deAPI Base URL
@@ -140,8 +188,8 @@ The app supports multiple configuration profiles for different API keys/environm
     },
     {
       "id": "abc123",
-      "name": "Staging",
-      "apiUrl": "https://staging.deapi.ai/...",
+      "name": "Other environment",
+      "apiUrl": "https://api.example.com/api/v2",
       "apiToken": "yyy"
     }
   ],

@@ -1,21 +1,26 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { getDeapiSession, errorMessage } from '@/lib/deapi-sdk';
+import { balanceCore } from '@/lib/route-core';
 import { addJob, generateJobId, updateJob } from '@/lib/storage';
 import { Job } from '@/lib/types';
 
 // Force dynamic to prevent caching - config can change
 export const dynamic = 'force-dynamic';
 
-// GET /api/balance - Proxy to deAPI /balance endpoint
+// GET /api/balance - Account balance. sdk transport: the SDK's Balance from
+// `client.balance()` (the raw body only goes to the history row's inspector);
+// raw transport: GET /account/balance as sent. See lib/route-core.
 export async function GET(request: Request) {
   // Check if job creation is requested
   const url = new URL(request.url);
   const createJob = url.searchParams.get('createJob') === 'true';
+  let jobId: string | undefined;
 
   try {
     const config = loadConfig();
 
-    if (!config.apiToken) {
+    if (!config.apiToken.trim()) {
       return NextResponse.json(
         { error: 'API token not configured' },
         { status: 401 }
@@ -25,7 +30,6 @@ export async function GET(request: Request) {
     const apiUrl = `${config.apiUrl.replace(/\/$/, '')}/account/balance`;
 
     // Create job if requested
-    let jobId: string | undefined;
     if (createJob) {
       jobId = generateJobId();
       const job: Job = {
@@ -45,52 +49,31 @@ export async function GET(request: Request) {
       addJob(job);
     }
 
-    const response = await fetch(apiUrl, {
-      headers: {
-        'Authorization': `Bearer ${config.apiToken}`,
-        'Accept': 'application/json',
-      },
-    });
+    const session = getDeapiSession({ apiUrl: config.apiUrl, apiToken: config.apiToken });
+    // Network failures (no HTTP response) throw to the catch below.
+    const result = await balanceCore(session, config.apiTransport);
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      if (jobId) {
-        updateJob(jobId, {
-          rawResponse: data,
-          status: 'failed',
-          error: data.error || data.message || `HTTP ${response.status}`,
-          completedAt: new Date().toISOString(),
-        });
-      }
-      return NextResponse.json(
-        { error: data.error || data.message || `HTTP ${response.status}` },
-        { status: response.status }
-      );
-    }
-
-    // Update job with response and balance
     if (jobId) {
-      updateJob(jobId, {
-        rawResponse: data,
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        // Store balance as costCredits so it shows on the job
-        // v2 returns balance at top level; v1 wrapped it in `data`
-        costCredits: data.data?.balance ?? data.balance,
-      });
+      updateJob(jobId, { ...result.history, completedAt: new Date().toISOString() });
     }
 
-    return NextResponse.json(data, {
+    return NextResponse.json(result.body, {
+      status: result.status,
       headers: {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },
     });
   } catch (error) {
     console.error('[deapi-tester] GET /api/balance error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    if (jobId) {
+      updateJob(jobId, {
+        status: 'failed',
+        error: errorMessage(error),
+        completedAt: new Date().toISOString(),
+      });
+    }
     return NextResponse.json(
-      { error: errorMessage },
+      { error: errorMessage(error) },
       { status: 500 }
     );
   }

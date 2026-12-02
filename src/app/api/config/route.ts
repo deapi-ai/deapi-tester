@@ -8,21 +8,32 @@ import {
   duplicateProfile,
   deleteProfile,
 } from '@/lib/config';
+import { maskSecret } from '@/lib/sdk-traffic';
 import { AppConfigFull, ConfigProfile } from '@/lib/types';
 
-// Mask token for response
-function maskToken(token: string): string {
-  if (!token) return '';
-  return '***' + token.slice(-4);
-}
+// Mask a secret for the response (`***` + last 4 of a long value only).
+const maskToken = maskSecret;
 
-// Mask all tokens in profiles
-function maskProfiles(profiles: ConfigProfile[]): (Omit<ConfigProfile, 'apiToken'> & { apiToken: string; hasToken: boolean })[] {
-  return profiles.map(p => ({
+type MaskedProfile = ConfigProfile & { hasToken: boolean; hasWebhookSecret: boolean; hasClientId: boolean };
+
+// Mask the secrets (API token, webhook secret) of one profile
+function maskProfile(p: ConfigProfile): MaskedProfile {
+  return {
     ...p,
     apiToken: maskToken(p.apiToken),
     hasToken: !!p.apiToken,
-  }));
+    webhookSecret: maskToken(p.webhookSecret ?? ''),
+    hasWebhookSecret: !!p.webhookSecret,
+    // The realtime Client ID stays server-side (realtime hub); the browser
+    // only sees that one is set.
+    wsClientId: maskToken(p.wsClientId ?? ''),
+    hasClientId: !!p.wsClientId,
+  };
+}
+
+// Mask all secrets in profiles
+function maskProfiles(profiles: ConfigProfile[]): MaskedProfile[] {
+  return profiles.map(maskProfile);
 }
 
 // GET /api/config - Load current configuration with all profiles
@@ -75,7 +86,7 @@ export async function PUT(request: Request) {
               { status: 400 }
             );
           }
-          const { name, apiUrl, apiToken } = body.profile;
+          const { name, apiUrl, apiToken, oaiUrl } = body.profile;
           if (!name || typeof name !== 'string') {
             return NextResponse.json(
               { error: 'profile.name is required' },
@@ -86,14 +97,11 @@ export async function PUT(request: Request) {
             name,
             apiUrl: apiUrl || 'https://api.deapi.ai/api/v2',
             apiToken: apiToken || '',
+            ...(typeof oaiUrl === 'string' ? { oaiUrl: oaiUrl.trim() } : {}),
           });
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...newProfile,
-              apiToken: maskToken(newProfile.apiToken),
-              hasToken: !!newProfile.apiToken,
-            },
+            profile: maskProfile(newProfile),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -114,14 +122,15 @@ export async function PUT(request: Request) {
               { status: 400 }
             );
           }
+          // A masked value echoed back ("***abcd") must never overwrite the real one.
+          for (const field of ['webhookSecret', 'wsClientId', 'apiToken']) {
+            const value = body.updates[field];
+            if (typeof value === 'string' && value.startsWith('***')) delete body.updates[field];
+          }
           const updated = updateProfile(body.profileId, body.updates);
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...updated,
-              apiToken: maskToken(updated.apiToken),
-              hasToken: !!updated.apiToken,
-            },
+            profile: maskProfile(updated),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -139,11 +148,7 @@ export async function PUT(request: Request) {
           const newProfile = duplicateProfile(body.profileId);
           const config = loadFullConfig();
           return NextResponse.json({
-            profile: {
-              ...newProfile,
-              apiToken: maskToken(newProfile.apiToken),
-              hasToken: !!newProfile.apiToken,
-            },
+            profile: maskProfile(newProfile),
             config: {
               ...config,
               profiles: maskProfiles(config.profiles),
@@ -205,6 +210,36 @@ export async function PUT(request: Request) {
         );
       }
       config.maxPollingAttempts = body.maxPollingAttempts;
+    }
+
+    if (body.apiTransport !== undefined) {
+      if (body.apiTransport !== 'sdk' && body.apiTransport !== 'raw') {
+        return NextResponse.json(
+          { error: "apiTransport must be 'sdk' or 'raw'" },
+          { status: 400 }
+        );
+      }
+      config.apiTransport = body.apiTransport;
+    }
+
+    if (body.sdkRuntime !== undefined) {
+      if (body.sdkRuntime !== 'server' && body.sdkRuntime !== 'browser') {
+        return NextResponse.json(
+          { error: "sdkRuntime must be 'server' or 'browser'" },
+          { status: 400 }
+        );
+      }
+      config.sdkRuntime = body.sdkRuntime;
+    }
+
+    if (body.sdkFillModelDefaults !== undefined) {
+      if (typeof body.sdkFillModelDefaults !== 'boolean') {
+        return NextResponse.json(
+          { error: 'sdkFillModelDefaults must be a boolean' },
+          { status: 400 }
+        );
+      }
+      config.sdkFillModelDefaults = body.sdkFillModelDefaults;
     }
 
     if (body.fallbackPollIntervalMs !== undefined) {

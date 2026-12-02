@@ -5,15 +5,7 @@
       "id": "default",
       "name": "Production",
       "apiUrl": "https://api.deapi.ai/api/v2",
-      "apiToken": "your-token-here",
-      "wsEnabled": true,
-      "wsKey": "depin-api-prod-key",
-      "wsHost": "soketi.deapi.ai",
-      "wsPort": 443,
-      "wsForceTLS": true,
-      "wsCluster": "mt1",
-      "wsClientId": "",
-      "wsAuthUrl": ""
+      "apiToken": "your-token-here"
     }
   ],
   "outputDir": "./output",

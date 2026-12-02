@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
 import { DeApiModel } from '@/lib/types';
+import { apiFetch } from '@/lib/browser-sdk';
 
 interface ModelsContextValue {
   models: DeApiModel[];
@@ -30,7 +31,7 @@ export function ModelsProvider({ children }: { children: ReactNode }) {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/models', { cache: 'no-store' });
+      const res = await apiFetch('/api/models', { cache: 'no-store' });
       const data = await res.json();
 
       if (!res.ok) {

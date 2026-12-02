@@ -3,6 +3,7 @@
 import { Loader2, CircleDollarSign, Play } from 'lucide-react';
 import { EndpointDefinition } from '@/lib/types';
 import { formatCost } from '@/lib/format-utils';
+import { ExecutionBadge } from '@/components/ExecutionBadge';
 import type { PriceResult } from '@/hooks/usePriceCheck';
 
 interface FormHeaderProps {
@@ -22,9 +23,7 @@ export function FormHeader({ endpoint, priceResult, isCheckingPrice, isSubmittin
         {endpoint.method}
       </span>
       <span className="text-[10px] font-mono text-[var(--text-faint)]">{endpoint.path}</span>
-      {endpoint.isAsync && (
-        <span className="text-[10px] px-1.5 py-0.5 bg-yellow-500/10 text-yellow-500 rounded">async</span>
-      )}
+      <ExecutionBadge endpoint={endpoint} size="header" />
       <div className="flex-1" />
 
       {priceResult && (

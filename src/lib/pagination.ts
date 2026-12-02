@@ -1,3 +1,5 @@
+import { DeapiSession, errorBodyOf, errorMessage, httpStatusOf, parseResponseText } from './sdk-traffic';
+
 // Shared pagination walker for deAPI list endpoints.
 //
 // deAPI paginates Laravel-style: responses carry `meta.current_page` /
@@ -39,59 +41,51 @@ interface FetchAllPagesOptions {
   signal?: AbortSignal;
 }
 
-// Walk every page of a paginated deAPI GET endpoint and concatenate the items.
-// Stops early (with `truncated: true`) at MAX_PAGES so a bad `last_page` can
-// never spin forever. Any non-OK / non-JSON page aborts the walk and is
-// returned verbatim so the caller can surface the real API error.
+// Walk every page of a paginated deAPI GET endpoint (through the SDK's
+// low-level HTTP client) and concatenate the items. `path` is relative to the
+// API URL (e.g. "/models"). Stops early (with `truncated: true`) at MAX_PAGES
+// so a bad `last_page` can never spin forever. Any non-OK / non-JSON page
+// aborts the walk and is returned verbatim so the caller can surface the real
+// API error. Network failures (no HTTP response at all) are thrown.
 export async function fetchAllPages(
-  baseUrl: string,
-  token: string,
+  session: DeapiSession,
+  path: string,
   options?: FetchAllPagesOptions
 ): Promise<FetchAllPagesResult> {
+  const { client, recorder } = session;
   const data: unknown[] = [];
   let meta: PaginationMeta | undefined;
   let page = 1;
   let lastPage = 1;
 
   while (page <= lastPage && page <= MAX_PAGES) {
-    const query = new URLSearchParams(options?.query);
-    query.set('limit', String(PAGE_LIMIT));
-    query.set('page', String(page));
+    const query: Record<string, string> = {
+      ...options?.query,
+      limit: String(PAGE_LIMIT),
+      page: String(page),
+    };
 
-    const response = await fetch(`${baseUrl}?${query.toString()}`, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Accept': 'application/json',
-      },
-      signal: options?.signal,
-    });
-
-    // Parse defensively — a gateway can answer with an HTML error page, and
-    // response.json() would throw a cryptic "Unexpected token '<'".
-    const text = await response.text();
-    let body: unknown;
-    let parsed = true;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      parsed = false;
-      body = {
-        error: `Non-JSON response from API (HTTP ${response.status})`,
-        status: response.status,
-        body: text.slice(0, 4000),
-      };
-    }
-
-    if (!response.ok || !parsed) {
+    const call = await recorder.run(() =>
+      client.http.get<unknown>(path, { params: query, signal: options?.signal })
+    );
+    if (call.error !== undefined) {
+      // The page's body for the caller: recorded raw text when there is one,
+      // else the SDK error's parsed body. A 200 that isn't JSON is an upstream
+      // fault, not a client error.
+      const response = call.exchange?.response;
+      const status = response?.status ?? httpStatusOf(call.error) ?? 502;
+      const errBody = errorBodyOf(call.error);
+      const body = response
+        ? parseResponseText(response)
+        : Object.keys(errBody).length > 0 ? errBody : { error: errorMessage(call.error) };
       return {
         ok: false,
-        // A 200 that isn't JSON is an upstream fault, not a client error.
-        status: response.ok ? 502 : response.status,
-        body: body as Record<string, unknown>,
+        status: status >= 400 ? status : 502,
+        body: (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>,
       };
     }
 
-    const pageBody = body as PaginatedPage;
+    const pageBody = call.value as PaginatedPage;
     data.push(...(pageBody.data ?? []));
     meta = pageBody.meta;
     lastPage = pageBody.meta?.last_page ?? 1;
@@ -101,7 +95,7 @@ export async function fetchAllPages(
   const truncated = page > MAX_PAGES && page <= lastPage;
   if (truncated) {
     console.warn(
-      `[deapi-tester] pagination stopped at ${MAX_PAGES} pages (last_page=${lastPage}) for ${baseUrl}`
+      `[deapi-tester] pagination stopped at ${MAX_PAGES} pages (last_page=${lastPage}) for ${path}`
     );
   }
 

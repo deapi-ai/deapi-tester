@@ -16,6 +16,9 @@ import { useSettings } from '@/components/SettingsContext';
 import { JobTranscription } from '@/components/jobs/JobTranscription';
 import { JobVideoDescription } from '@/components/jobs/JobVideoDescription';
 import { JobPromptBoost } from '@/components/jobs/JobPromptBoost';
+import { JobWebResults } from '@/components/jobs/JobWebResults';
+import { JobSdkInfo } from '@/components/jobs/JobSdkInfo';
+import { resultMediaUrl } from '@/lib/result-url';
 
 interface PollUpdate {
   timestamp: number;
@@ -151,8 +154,8 @@ export function JobRow({
   const promptBoost = job.promptBoost;
   // The prompt boost is charged on its own — the job's `price` covers the
   // inference only — so it is reported next to the price, never inside it.
-  // Zero means the environment does not charge for boosts (dev/sandbox quote it
-  // at 0) — nothing worth a badge.
+  // Zero means the environment does not charge for boosts (some environments
+  // quote it at 0) — nothing worth a badge.
   const boostFee = job.estimateBreakdown?.boost || undefined;
   // Derived from the result URL extension (most reliable) with the endpoint's
   // group as fallback — robust to the v2 path stored in job.endpointId.
@@ -359,15 +362,15 @@ export function JobRow({
             >
               {resultType === 'image' ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={resultUrl} alt="" className="w-full h-full object-cover" />
+                <img src={resultMediaUrl(resultUrl)} alt="" className="w-full h-full object-cover" />
               ) : (
-                <video src={resultUrl} className="w-full h-full object-cover" muted />
+                <video src={resultMediaUrl(resultUrl)} className="w-full h-full object-cover" muted />
               )}
             </div>
           )}
 
           {resultUrl && resultType === 'audio' && (
-            <audio src={resultUrl} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
+            <audio src={resultMediaUrl(resultUrl)} controls className="h-8 w-32 flex-shrink-0" style={{ minWidth: '128px' }} />
           )}
 
           {activeJob?.isPolling && !resultUrl && (resultType === 'image' || resultType === 'video' || resultType === 'audio') &&
@@ -465,6 +468,10 @@ export function JobRow({
         <JobTranscription job={job} resultUrl={resultUrl} />
       )}
 
+      {/* Web search / contents: each page with its status and the charged cost
+          (self-hiding for every other job). */}
+      <JobWebResults job={job} />
+
       {/* Inline prompt-boost result — opened from the row's "boosted" chip, so
           it costs no vertical space until asked for. */}
       {showPromptBoost && <JobPromptBoost job={job} />}
@@ -472,6 +479,7 @@ export function JobRow({
       {/* Expanded Raw Request & Response */}
       {isRawExpanded && (job.rawRequest || job.rawResponse || (showResponseHeaders && hasResponseHeaders)) && (
         <div className="px-4 pb-3 space-y-2">
+          {job.sdk && <JobSdkInfo sdk={job.sdk} />}
           {job.rawRequest && (
             <div className="bg-[var(--surface-inset)] border border-[var(--border-dim)] rounded p-2">
               <div className="flex items-center justify-between mb-1">

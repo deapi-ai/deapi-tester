@@ -6,6 +6,11 @@ import { useBalance } from './BalanceContext';
 import { useModelsContext } from './ModelsContext';
 import { useSettings } from './SettingsContext';
 import { useJobSocket } from './JobSocketContext';
+import { SdkSettings } from './SdkSettings';
+import { WebhookEventsList } from './WebhookEventsList';
+import { RealtimeDiscovery } from './RealtimeDiscovery';
+import { ApiTransport, SdkRuntime } from '@/lib/types';
+import { refreshSdkRuntime } from '@/lib/browser-sdk';
 
 interface ProfileState {
   id: string;
@@ -21,6 +26,9 @@ interface ProfileState {
   wsCluster?: string;
   wsClientId?: string;
   wsAuthUrl?: string;
+  hasWebhookSecret?: boolean;
+  webhookSecret?: string; // masked
+  oaiUrl?: string;
 }
 
 interface ConfigState {
@@ -28,6 +36,9 @@ interface ConfigState {
   profiles: ProfileState[];
   outputDir: string;
   fallbackPollIntervalMs: number;
+  apiTransport: ApiTransport;
+  sdkFillModelDefaults: boolean;
+  sdkRuntime: SdkRuntime;
 }
 
 interface EditForm {
@@ -42,6 +53,8 @@ interface EditForm {
   wsForceTLS: boolean;
   wsCluster: string;
   wsAuthUrl: string;
+  webhookSecret: string; // only sent when typed (the stored one is never shown)
+  oaiUrl: string;
 }
 
 const EMPTY_EDIT_FORM: EditForm = {
@@ -56,6 +69,8 @@ const EMPTY_EDIT_FORM: EditForm = {
   wsForceTLS: true,
   wsCluster: 'mt1',
   wsAuthUrl: '',
+  webhookSecret: '',
+  oaiUrl: '',
 };
 
 // A deAPI v2 base URL normally ends with /api/v2. We don't hard-block other
@@ -90,6 +105,9 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
     profiles: [],
     outputDir: '',
     fallbackPollIntervalMs: 10000,
+    apiTransport: 'sdk',
+    sdkFillModelDefaults: true,
+    sdkRuntime: 'server',
   });
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<EditForm>(EMPTY_EDIT_FORM);
@@ -142,6 +160,9 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
         profiles: data.profiles || [],
         outputDir: data.outputDir || '',
         fallbackPollIntervalMs: data.fallbackPollIntervalMs || 10000,
+        apiTransport: data.apiTransport === 'raw' ? 'raw' : 'sdk',
+        sdkFillModelDefaults: data.sdkFillModelDefaults !== false,
+        sdkRuntime: data.sdkRuntime === 'browser' ? 'browser' : 'server',
       });
     } catch (err) {
       console.error('[deapi-tester] Failed to load config:', err);
@@ -192,6 +213,8 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
       wsForceTLS: profile.wsForceTLS ?? true,
       wsCluster: profile.wsCluster ?? 'mt1',
       wsAuthUrl: profile.wsAuthUrl ?? '',
+      webhookSecret: '',
+      oaiUrl: profile.oaiUrl ?? '',
     });
   };
 
@@ -228,9 +251,13 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
         wsForceTLS: editForm.wsForceTLS,
         wsCluster: editForm.wsCluster.trim(),
         wsAuthUrl: editForm.wsAuthUrl.trim(),
+        oaiUrl: editForm.oaiUrl.trim(),
       };
       if (editForm.apiToken) {
         updates.apiToken = editForm.apiToken;
+      }
+      if (editForm.webhookSecret.trim()) {
+        updates.webhookSecret = editForm.webhookSecret.trim();
       }
       const res = await fetch('/api/config', {
         method: 'PUT',
@@ -382,9 +409,16 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
         body: JSON.stringify({
           outputDir: config.outputDir,
           fallbackPollIntervalMs: config.fallbackPollIntervalMs,
+          apiTransport: config.apiTransport,
+          sdkFillModelDefaults: config.sdkFillModelDefaults,
+          sdkRuntime: config.sdkRuntime,
         }),
       });
       if (!res.ok) throw new Error('Failed to save settings');
+      // Where the SDK runs may have changed: switch the realtime transport and
+      // the in-page SDK runtime over now.
+      await refreshSdkRuntime();
+      reconnectSocket();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
@@ -396,6 +430,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
   if (!isOpen) return null;
 
   const activeProfile = config.profiles.find(p => p.id === config.activeProfileId);
+  const editingProfile = config.profiles.find(p => p.id === editingProfileId);
 
   return (
     <>
@@ -513,6 +548,14 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                         className="w-full rounded px-2 py-1.5 text-sm font-mono"
                         placeholder={profile.hasToken ? 'Leave empty to keep current' : 'API Token'}
                       />
+                      <input
+                        type="text"
+                        value={editForm.oaiUrl}
+                        onChange={e => setEditForm({ ...editForm, oaiUrl: e.target.value })}
+                        className="w-full rounded px-2 py-1.5 text-sm font-mono"
+                        placeholder="OpenAI-compatible URL (e.g. https://oai.deapi.ai/v1)"
+                        title="Base URL of the OpenAI-compatible API, used by the OpenAI-compatible endpoints with this profile's token. Leave empty to disable them."
+                      />
 
                       {/* WebSocket (realtime) settings */}
                       <div className="border-t border-[var(--border)] pt-2 mt-2 space-y-2">
@@ -530,23 +573,32 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                             <span className="text-[11px] text-[var(--text-secondary)]">Enabled</span>
                           </label>
                         </div>
+                        {editForm.wsEnabled && (
+                          <RealtimeDiscovery
+                            profileId={profile.id}
+                            overrides={{
+                              clientId: !!editForm.wsClientId.trim(),
+                              appKey: !!editForm.wsKey.trim(),
+                              host: !!editForm.wsHost.trim(),
+                              authUrl: !!editForm.wsAuthUrl.trim(),
+                            }}
+                          />
+                        )}
+                        <span className="block text-[10px] text-[var(--muted)]">Overrides (optional)</span>
                         <input
                           type="text"
                           value={editForm.wsClientId}
                           onChange={e => setEditForm({ ...editForm, wsClientId: e.target.value })}
                           className="w-full rounded px-2 py-1.5 text-sm font-mono"
-                          placeholder="Client ID (private-client.{id}, from dashboard)"
+                          placeholder="Client ID (blank = discovered)"
                         />
-                        <p className="text-[10px] text-[var(--text-faint)] -mt-1">
-                          Required to enable WebSocket. Without it the app falls back to polling.
-                        </p>
                         <div className="flex gap-2">
                           <input
                             type="text"
                             value={editForm.wsKey}
                             onChange={e => setEditForm({ ...editForm, wsKey: e.target.value })}
                             className="flex-1 rounded px-2 py-1.5 text-xs font-mono"
-                            placeholder="App key"
+                            placeholder="App key (blank = discovered)"
                           />
                           <input
                             type="text"
@@ -562,7 +614,7 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                             value={editForm.wsHost}
                             onChange={e => setEditForm({ ...editForm, wsHost: e.target.value })}
                             className="flex-1 rounded px-2 py-1.5 text-xs font-mono"
-                            placeholder="WS host (e.g. soketi.deapi.ai)"
+                            placeholder="WS host (blank = discovered; port / TLS apply with it)"
                           />
                           <input
                             type="number"
@@ -586,7 +638,24 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                           value={editForm.wsAuthUrl}
                           onChange={e => setEditForm({ ...editForm, wsAuthUrl: e.target.value })}
                           className="w-full rounded px-2 py-1.5 text-xs font-mono"
-                          placeholder="Auth URL (blank = derive {origin}/broadcasting/auth)"
+                          placeholder="Auth URL (blank = discovered auth endpoint)"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-[var(--muted)] mb-1">
+                          Webhook secret{' '}
+                          {editingProfile?.hasWebhookSecret && (
+                            <span className="font-mono text-[var(--text-faint)]">(set: {editingProfile.webhookSecret})</span>
+                          )}
+                        </label>
+                        <input
+                          type="password"
+                          value={editForm.webhookSecret}
+                          onChange={e => setEditForm({ ...editForm, webhookSecret: e.target.value })}
+                          className="w-full rounded px-2 py-1.5 text-xs font-mono"
+                          placeholder={editingProfile?.hasWebhookSecret ? 'Leave empty to keep the current secret' : 'Verifies webhook deliveries (optional)'}
+                          autoComplete="off"
                         />
                       </div>
 
@@ -753,6 +822,13 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
             </label>
 
             <div className="space-y-3">
+              <SdkSettings
+                apiTransport={config.apiTransport}
+                sdkFillModelDefaults={config.sdkFillModelDefaults}
+                sdkRuntime={config.sdkRuntime}
+                onChange={(next) => setConfig({ ...config, ...next })}
+              />
+
               <div>
                 <label className="block text-xs text-[var(--muted)] mb-1">
                   Output Directory
@@ -823,6 +899,14 @@ export function ConfigDrawer({ isOpen, onClose }: ConfigDrawerProps) {
                 </p>
               </div>
             </div>
+          </div>
+
+          {/* Webhooks received at /api/webhooks/deapi */}
+          <div className="border-t border-[var(--border)] pt-4">
+            <label className="block text-xs text-[var(--muted)] mb-2 uppercase tracking-wide">
+              Webhooks
+            </label>
+            <WebhookEventsList />
           </div>
         </div>
 

@@ -121,7 +121,7 @@ function Thumb({ preview }: { preview: FilePreview }) {
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img
-        src={preview.url}
+        src={preview.url} // no-bypass: allow blob: object URL of a local file
         alt=""
         draggable={false}
         className="w-full h-[52px] object-cover bg-[var(--surface-inset)]"
@@ -132,7 +132,7 @@ function Thumb({ preview }: { preview: FilePreview }) {
   if (preview.kind === 'video') {
     return (
       <video
-        src={`${preview.url}#t=0.1`}
+        src={`${preview.url}#t=0.1`} // no-bypass: allow blob: object URL of a local file
         preload="metadata"
         muted
         playsInline
