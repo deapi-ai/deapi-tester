@@ -134,7 +134,7 @@ async function fetchInlineBoostPrice(
 // What an error on the synchronous transcription and web endpoints means when
 // the feature is not available for the request (the API answers 404, or 422 on
 // `model` for fast transcription). Added to the API's message.
-const SYNC_TRANSCRIPTION_ENDPOINTS = new Set(['audiofile2txt-sync', 'audiosync2txt-price']);
+const SYNC_TRANSCRIPTION_ENDPOINTS = new Set(['audiofile2txt-sync']);
 const WEB_ENDPOINTS = new Set([WEB_SEARCH_ENDPOINT, WEB_CONTENTS_ENDPOINT]);
 
 function unavailableHint(endpointId: string, status: number, body: JsonValue): string | undefined {

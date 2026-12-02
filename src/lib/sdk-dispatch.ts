@@ -297,8 +297,6 @@ export const SDK_DISPATCH: Record<string, EndpointBindings> = {
       c.transcription.transcribeSync(as<TranscribeSyncParams>({ ...x.p, source_file: x.one('source_file') }), x.opts)),
     price: transcribeSyncPrice,
   },
-  // The endpoint IS the price quote (by duration).
-  'audiosync2txt-price': { submit: transcribeSyncPrice },
   vid2desc: {
     submit: bind('client.video.describe', (c, x) => c.video.describe(as<VideoDescribeParams>(x.p), x.opts)),
     price: describePrice,

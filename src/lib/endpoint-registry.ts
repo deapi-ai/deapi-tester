@@ -1095,14 +1095,16 @@ const REGISTRY: EndpointDefinition[] = [
   // change: a clip over them gets a 422 on `source_file` that states the
   // current limit — longer audio goes to Audio File to Text. A 404, or a 422 on
   // `model`, means fast transcription is not available for the request (the
-  // proxy adds that to the API's message).
+  // proxy adds that to the API's message). Check Price quotes the clip itself
+  // (`/sync/price` with the file), like every other form.
   //
   // The model is typed, not picked: GET /models leaves sync transcription
   // models out on purpose (they are served by this endpoint only), even for
   // accounts with access, so a model dropdown would always be empty.
   {
     id: 'audiofile2txt-sync',
-    name: 'Audio File to Text (sync)',
+    // Same name as the job-based form: the `sync` badge tells them apart.
+    name: 'Audio File to Text',
     group: 'transcription',
     method: 'POST',
     path: '/audio/transcriptions/sync',
@@ -1146,34 +1148,6 @@ const REGISTRY: EndpointDefinition[] = [
         visibleWhen: [{ field: 'include_ts', values: ['true'] }],
         description: 'Word = one segment for the clip with per-word times. Sent only with timestamps (a level always means include_ts: true).',
       },
-    ],
-  },
-
-  {
-    id: 'audiosync2txt-price',
-    name: 'Sync Transcription Price by Duration',
-    group: 'transcription',
-    method: 'POST',
-    path: '/audio/transcriptions/sync/price',
-    description:
-      'Quote a synchronous transcription by length alone (billed per second). Nothing is uploaded or charged.',
-    contentType: 'multipart',
-    isAsync: false,
-    hasPriceCalc: false,
-    priceOnly: true,
-    inferenceType: 'audio_sync2text',
-    params: [
-      {
-        name: 'duration_seconds',
-        label: 'Duration (seconds)',
-        type: 'number',
-        required: true,
-        min: 0.1,
-        step: 1,
-        placeholder: '10',
-        description: 'Audio length in seconds.',
-      },
-      syncModelParam(),
     ],
   },
 

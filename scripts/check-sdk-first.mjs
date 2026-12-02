@@ -684,6 +684,21 @@ await check('chat: a 400 from the API is shown in full (code and message)', asyn
   }
 });
 
+await check('registry: async / sync badges; fast transcription has no separate duration quote', async () => {
+  const { executionKindOf } = await import(pathToFileURL('src/lib/constants.ts').href);
+  const { ENDPOINTS } = await import(pathToFileURL('src/lib/endpoint-registry.ts').href);
+  const kind = (id) => executionKindOf(getEndpointById(id));
+  assert.equal(kind('txt2img'), 'async');
+  for (const id of ['audiofile2txt-sync', 'web-search', 'web-contents', 'oai-chat', 'oai-transcriptions', 'prompt-enhancement']) {
+    assert.equal(kind(id), 'sync', id);
+  }
+  for (const id of ['models', 'balance', 'keys-list', 'oai-models', 'vid2desc-price']) assert.equal(kind(id), null, id);
+  const sync = getEndpointById('audiofile2txt-sync');
+  assert.equal(sync.name, 'Audio File to Text'); // the badge says sync, not the name
+  assert.equal(sync.hasPriceCalc, true); // Check Price quotes the clip
+  assert.ok(!ENDPOINTS.some((e) => e.id === 'audiosync2txt-price'));
+});
+
 await check('registry: the chat form suggests no reasoning effort; sync transcription has no availability caveat', async () => {
   const chat = getEndpointById('oai-chat');
   assert.equal(chat.params.find((p) => p.name === 'reasoning_effort').default, undefined);

@@ -70,3 +70,24 @@ export const COMPACT_FORM_FIELDS = [
   // video description quote by length
   'duration_seconds',
 ];
+
+// Execution badge of an endpoint (selector list and form header): `async` = a
+// job to track (request_id, then status updates); `sync` = an inference whose
+// result is in the response itself (fast transcription, web, chat, prompt
+// enhancement). Reads (models, balance, keys) and standalone quotes get none.
+export type ExecutionKind = 'async' | 'sync';
+
+export function executionKindOf(endpoint: {
+  isAsync: boolean;
+  method: string;
+  priceOnly?: boolean;
+}): ExecutionKind | null {
+  if (endpoint.isAsync) return 'async';
+  if (endpoint.method === 'POST' && !endpoint.priceOnly) return 'sync';
+  return null;
+}
+
+export const EXECUTION_BADGE_COLORS: Record<ExecutionKind, string> = {
+  async: 'bg-yellow-500/10 text-yellow-500',
+  sync: 'bg-blue-500/10 text-blue-400',
+};

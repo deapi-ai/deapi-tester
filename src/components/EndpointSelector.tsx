@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Search, ChevronRight } from 'lucide-react';
 import { EndpointDefinition, EndpointGroupMeta } from '@/lib/types';
+import { ExecutionBadge } from '@/components/ExecutionBadge';
 
 interface EndpointSelectorProps {
   selectedEndpoint: EndpointDefinition | null;
@@ -118,11 +119,7 @@ export function EndpointSelector({ selectedEndpoint, onSelect }: EndpointSelecto
                       }`}
                     >
                       <span className="flex-1 text-xs truncate">{endpoint.name}</span>
-                      {endpoint.isAsync && (
-                        <span className="text-[9px] px-1 py-0.5 bg-yellow-500/10 text-yellow-500 rounded">
-                          async
-                        </span>
-                      )}
+                      <ExecutionBadge endpoint={endpoint} size="list" />
                     </button>
                   ))}
                 </div>
