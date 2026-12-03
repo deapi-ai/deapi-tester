@@ -135,7 +135,7 @@ const syncModelParam = (): EndpointParam => ({
   type: 'text',
   required: true,
   default: SYNC_TRANSCRIPTION_MODEL,
-  description: 'Sync transcription model id (the SDK default is prefilled). It is not in the model list: the API leaves sync models out.',
+  description: 'Sync transcription model id (the SDK default is prefilled; the model list shows it as audio_sync2text).',
 });
 
 // Webhook fields of a job endpoint. Both optional. The SDK refuses a secret
