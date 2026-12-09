@@ -1,6 +1,7 @@
 'use client';
 
 import { ChevronRight } from 'lucide-react';
+import { ModelSpec } from '@/components/ModelSpec';
 import { DeApiModel, ModelDefaults, ModelFeatures, ModelLimits } from '@/lib/types';
 
 interface ModelInfoProps {
@@ -26,12 +27,17 @@ export function ModelInfo({ model, isLoading }: ModelInfoProps) {
   const hasLoras = model.loras && model.loras.length > 0;
   const hasLanguages = model.languages && model.languages.length > 0;
 
-  if (!hasFeatures && !hasLimits && !hasDefaults && !hasLoras && !hasLanguages) {
+  const hasSpec = Boolean(model.spec && model.spec.trim());
+
+  if (!hasSpec && !hasFeatures && !hasLimits && !hasDefaults && !hasLoras && !hasLanguages) {
     return null;
   }
 
   return (
     <div className="mt-2 p-2 bg-[var(--hover)] rounded border border-[var(--border)] space-y-2">
+      {/* Model note (Markdown) */}
+      {hasSpec && <ModelSpec spec={model.spec} />}
+
       {/* Features as badges */}
       {hasFeatures && (
         <div className="flex flex-wrap gap-1">

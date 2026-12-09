@@ -62,16 +62,34 @@ export function modelSupportsField(fieldName: string, features: Dict | undefined
   return features[featureName] !== false;
 }
 
+// The key a param has in the model's limits / defaults (see EndpointParam.modelKey).
+export function modelKeyOf(param: EndpointParam): string {
+  return param.modelKey ?? param.name;
+}
+
+// [form field name, model key] for every field that takes a model default: the
+// DEFAULTABLE_FIELDS the endpoint has, plus params that declare a `modelKey`.
+// Without `params` every DEFAULTABLE field is listed (name = key).
+function defaultableFields(params: EndpointParam[] | undefined): Array<[string, string]> {
+  if (!params) return DEFAULTABLE_FIELDS.map((f) => [f, f]);
+  const pairs: Array<[string, string]> = [];
+  params.forEach((p) => {
+    if (p.modelKey || DEFAULTABLE_FIELDS.includes(p.name)) pairs.push([p.name, modelKeyOf(p)]);
+  });
+  return pairs;
+}
+
 /** Fill the form values with the model's defaults (skipping unsupported fields). */
 export function withModelDefaultValues(
   prev: Record<string, JsonValue>,
-  model: DeApiModel | undefined
+  model: DeApiModel | undefined,
+  params?: EndpointParam[]
 ): Record<string, JsonValue> {
   const { defaults = {}, features } = getModelInfoParts(model);
   const next = { ...prev };
-  DEFAULTABLE_FIELDS.forEach((field) => {
-    if (defaults[field] !== undefined && modelSupportsField(field, features)) {
-      next[field] = defaults[field] as number;
+  defaultableFields(params).forEach(([field, key]) => {
+    if (defaults[key] !== undefined && modelSupportsField(key, features)) {
+      next[field] = defaults[key] as number;
     }
   });
   // negative_prompt defaults are skipped on purpose — the API returns placeholder
@@ -91,14 +109,15 @@ export function withModelDefaultValues(
 /** Disable fields the model does not support, enable the ones it has a default for. */
 export function withModelDefaultDisabled(
   prev: Record<string, boolean>,
-  model: DeApiModel | undefined
+  model: DeApiModel | undefined,
+  params?: EndpointParam[]
 ): Record<string, boolean> {
   const { defaults = {}, features } = getModelInfoParts(model);
   const next = { ...prev };
-  DEFAULTABLE_FIELDS.forEach((field) => {
-    if (!modelSupportsField(field, features)) {
+  defaultableFields(params).forEach(([field, key]) => {
+    if (!modelSupportsField(key, features)) {
       next[field] = true;
-    } else if (defaults[field] !== undefined) {
+    } else if (defaults[key] !== undefined) {
       next[field] = false;
     }
   });
@@ -151,8 +170,9 @@ export function getEffectiveParam(
   if (param.type !== 'number' || !limits) return param;
 
   const effective = { ...param };
-  const min = limits[`min_${param.name}`] as number | undefined;
-  const max = limits[`max_${param.name}`] as number | undefined;
+  const key = modelKeyOf(param);
+  const min = limits[`min_${key}`] as number | undefined;
+  const max = limits[`max_${key}`] as number | undefined;
   if (min !== undefined) effective.min = min;
   if (max !== undefined) effective.max = max;
 
@@ -161,8 +181,8 @@ export function getEffectiveParam(
     effective.step = limits['resolution_step'] as number;
   }
 
-  if (defaults && defaults[param.name] !== undefined) {
-    effective.default = defaults[param.name] as number;
+  if (defaults && defaults[key] !== undefined) {
+    effective.default = defaults[key] as number;
   }
   return effective;
 }
@@ -197,6 +217,7 @@ export function isParamVisible(
   features: Dict | undefined,
   limits: Dict | undefined
 ): boolean {
+  if (param.featureFlag && (features ?? {})[param.featureFlag] === false) return false;
   if (param.visibleFromModel && !modelPublishesCapability(param.visibleFromModel, features, limits)) {
     return false;
   }

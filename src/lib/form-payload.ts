@@ -39,8 +39,9 @@ export function buildFilteredValues(
       return;
     }
 
-    if (modelDefaults && modelDefaults[key] !== undefined && modelDefaults[key] !== null) {
-      filtered[key] = modelDefaults[key] as JsonValue;
+    const modelKey = param?.modelKey ?? key;
+    if (modelDefaults && modelDefaults[modelKey] !== undefined && modelDefaults[modelKey] !== null) {
+      filtered[key] = modelDefaults[modelKey] as JsonValue;
       return;
     }
     if (param?.default !== undefined && param.default !== null) {

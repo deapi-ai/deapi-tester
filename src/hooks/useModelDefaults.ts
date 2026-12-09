@@ -83,9 +83,9 @@ export function useModelDefaults({
     if (!selectedModel?.info || Array.isArray(selectedModel.info)) return;
 
     appliedModelRef.current = selectedModelSlug;
-    setValues((prev) => withModelDefaultValues(prev, selectedModel));
-    setNullableDisabled((prev) => withModelDefaultDisabled(prev, selectedModel));
-  }, [selectedModelSlug, selectedModel, appliedModelRef, setValues, setNullableDisabled]);
+    setValues((prev) => withModelDefaultValues(prev, selectedModel, endpoint.params));
+    setNullableDisabled((prev) => withModelDefaultDisabled(prev, selectedModel, endpoint.params));
+  }, [selectedModelSlug, selectedModel, endpoint.params, appliedModelRef, setValues, setNullableDisabled]);
 
   // Switching to a model with a shorter option list (e.g. ts_level) would
   // otherwise keep a value the API rejects.
@@ -94,7 +94,7 @@ export function useModelDefaults({
   }, [limits, endpoint.params, setValues]);
 
   return useCallback(() => {
-    setValues((prev) => withModelDefaultValues(prev, selectedModel));
-    setNullableDisabled((prev) => withModelDefaultDisabled(prev, selectedModel));
-  }, [selectedModel, setValues, setNullableDisabled]);
+    setValues((prev) => withModelDefaultValues(prev, selectedModel, endpoint.params));
+    setNullableDisabled((prev) => withModelDefaultDisabled(prev, selectedModel, endpoint.params));
+  }, [selectedModel, endpoint.params, setValues, setNullableDisabled]);
 }

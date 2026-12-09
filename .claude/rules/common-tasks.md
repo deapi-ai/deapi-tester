@@ -30,6 +30,15 @@
 }
 ```
 
+## Hiding a Field a Model Does Not Support
+Set `featureFlag: 'supports_<x>'` on the registry param (see txt2music `bpm`). Hidden and not sent
+only when the model's `info.features` flag is exactly `false`; add the flag to `ModelFeatures` in
+`src/lib/types.ts`. Use `visibleFromModel` instead when absent should also mean hidden.
+
+Where a param's wire name differs from its key in `info.limits` / `info.defaults`, set
+`modelKey` (txt2music `inference_steps` -> `steps`, `guidance_scale` -> `guidance`); limits, hints,
+defaults, "Set defaults" and auto-apply on model change then match it.
+
 ## Adding a New Model
 No code changes needed! Models are auto-discovered from deAPI `/models` endpoint.
 Just ensure the model's `inference_types` matches the endpoint `id` (e.g. `txt2img`, `img2img`).

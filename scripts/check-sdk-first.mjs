@@ -16,6 +16,9 @@ const { TrafficRecorder } = await import(pathToFileURL('src/lib/deapi-sdk.ts').h
 const { balanceCore, jobStatusCore } = await import(pathToFileURL('src/lib/route-core.ts').href);
 const { sendViaSdk } = await import(pathToFileURL('src/lib/proxy-sdk.ts').href);
 const { sdkBinding } = await import(pathToFileURL('src/lib/sdk-dispatch.ts').href);
+const { modelsCore } = await import(pathToFileURL('src/lib/results-core.ts').href);
+const { buildFilteredValues, buildProxyRequest, appendFiles } = await import(pathToFileURL('src/lib/form-payload.ts').href);
+const { isParamVisible, getModelInfoParts, getEffectiveParam, withModelDefaultValues, withModelDefaultDisabled } = await import(pathToFileURL('src/lib/model-params.ts').href);
 const { getEndpointById } = await import(pathToFileURL('src/lib/endpoint-registry.ts').href);
 
 const json = (status, body) =>
@@ -746,5 +749,121 @@ await check('websocket-config: an auth endpoint on another origin is shown as ig
   const same = await websocketConfigCore(session({ record: true }));
   assert.equal(same.body.discovered.authEndpointIgnored, false);
 });
+
+// txt2music: a model that turns a feature flag off must not get that field,
+// in Execute or in Check Price (one builder serves both).
+const MUSIC_FLAGS = ['bpm', 'keyscale', 'timesignature', 'vocal_language', 'reference_audio'];
+const flagsModel = (on) => ({
+  slug: 'm',
+  name: 'm',
+  inference_types: ['txt2music'],
+  info: { features: Object.fromEntries(MUSIC_FLAGS.map((f) => ['supports_' + f, on])), defaults: {}, limits: {} },
+});
+function buildMusicRequest(model, priceCalc) {
+  const ep = getEndpointById('txt2music');
+  const { features, limits, defaults } = getModelInfoParts(model);
+  const values = {
+    caption: 'jazz', duration: 30, bpm: 120, keyscale: 'C major', timesignature: '4', vocal_language: 'en',
+    // null = a disabled nullable field: buildFilteredValues would send its default
+    lyrics: null,
+  };
+  const files = { reference_audio: new File([new Uint8Array(4)], 'ref.mp3', { type: 'audio/mpeg' }) };
+  const isVisible = (p) => isParamVisible(p, values, features, limits);
+  return buildProxyRequest({
+    endpoint: ep,
+    values: buildFilteredValues({ ...values, vocal_language: null }, { params: ep.params, isVisible, arrayMode: {}, modelDefaults: defaults }),
+    boostPayload: () => ({}),
+    appendFiles: (fd) => appendFiles(fd, files, { params: ep.params, isVisible, multiFileMode: {} }),
+    priceCalc,
+  });
+}
+for (const priceCalc of [false, true]) {
+  await check(`txt2music (${priceCalc ? 'price' : 'execute'}): features false -> unsupported fields absent; true -> present`, async () => {
+    const off = buildMusicRequest(flagsModel(false), priceCalc);
+    for (const f of MUSIC_FLAGS) {
+      assert.equal(off.formData.has(f), false, f + ' (formData)');
+      assert.equal(f in off.params, false, f + ' (params)');
+    }
+    assert.equal(off.formData.get('caption'), 'jazz');
+    assert.equal(off.formData.get('lyrics'), '[Instrumental]');
+    const on = buildMusicRequest(flagsModel(true), priceCalc);
+    for (const f of ['bpm', 'keyscale', 'timesignature', 'reference_audio']) assert.ok(on.formData.has(f), f);
+    // a nullable hidden-by-flag field falls back to its default only when shown
+    assert.equal(on.formData.get('vocal_language'), 'en');
+    // absent flags (older /models answer) keep the fields
+    const absent = buildMusicRequest({ ...flagsModel(true), info: { features: {} } }, priceCalc);
+    assert.ok(absent.formData.has('bpm') && absent.formData.has('reference_audio'));
+  });
+}
+
+await check('txt2img: guidance stays even when the model reports supports_guidance: false', async () => {
+  const ep = getEndpointById('txt2img');
+  const guidance = ep.params.find((p) => p.name === 'guidance');
+  assert.equal(guidance.featureFlag, undefined);
+  assert.equal(isParamVisible(guidance, {}, { supports_guidance: false }, {}), true);
+});
+
+await check('models: spec survives the SDK catalogue (sdk and raw transport)', async () => {
+  API['/api/v2/models'] = () =>
+    json(200, { data: [{ slug: 'a', name: 'A', inference_types: ['txt2music'], info: [], spec: '**`duration` is a maximum.**' }, { slug: 'b', name: 'B', inference_types: [], info: [], spec: null }], meta: {}, links: {} });
+  for (const transport of ['sdk', 'raw']) {
+    const out = await modelsCore(session({ record: false }), transport);
+    assert.equal(out.status, 200, transport);
+    assert.equal(out.body.data[0].spec, '**`duration` is a maximum.**', transport);
+    assert.equal(out.body.data[1].spec, null, transport);
+  }
+});
+
+// txt2music publishes steps / guidance under `steps` / `guidance` (modelKey).
+const card = (steps, guidance, def) => ({
+  slug: 'm', name: 'm', inference_types: ['txt2music'],
+  info: {
+    features: {},
+    limits: { min_steps: steps[0], max_steps: steps[1], min_guidance: guidance[0], max_guidance: guidance[1] },
+    defaults: { steps: def[0], guidance: def[1], format: 'flac' },
+  },
+});
+for (const [label, model, expectSteps, expectGuidance] of [
+  ['MiniMax-like', card([30, 30], [1.7, 1.7], [30, 1.7]), 30, 1.7],
+  ['ACE-Turbo-like', card([8, 8], [1, 1], [8, 1]), 8, 1],
+]) {
+  for (const priceCalc of [false, true]) {
+    await check(`txt2music modelKey: ${label} limits + defaults reach the ${priceCalc ? 'price' : 'execute'} request`, async () => {
+      const ep = getEndpointById('txt2music');
+      const { features, limits, defaults } = getModelInfoParts(model);
+      for (const [name, v] of [['inference_steps', expectSteps], ['guidance_scale', expectGuidance]]) {
+        const eff = getEffectiveParam(ep.params.find((x) => x.name === name), limits, defaults);
+        assert.equal(eff.min, v, name + ' min');
+        assert.equal(eff.max, v, name + ' max');
+        assert.equal(eff.default, v, name + ' default');
+      }
+      const values = withModelDefaultValues({ caption: 'jazz', duration: 30, inference_steps: 8, guidance_scale: 7 }, model, ep.params);
+      assert.equal(values.inference_steps, expectSteps);
+      assert.equal(values.guidance_scale, expectGuidance);
+      assert.equal('steps' in values, false, 'no stray model-key field');
+      const dis = withModelDefaultDisabled({}, model, ep.params);
+      assert.equal(dis.inference_steps, false);
+      const isVisible = (x) => isParamVisible(x, values, features, limits);
+      // a disabled (null) field falls back to the model default, by model key
+      const req = buildProxyRequest({
+        endpoint: ep,
+        values: buildFilteredValues({ ...values, inference_steps: null, guidance_scale: null }, { params: ep.params, isVisible, arrayMode: {}, modelDefaults: defaults }),
+        boostPayload: () => ({}),
+        appendFiles: () => {},
+        priceCalc,
+      });
+      assert.equal(req.formData.get('inference_steps'), String(expectSteps));
+      assert.equal(req.formData.get('guidance_scale'), String(expectGuidance));
+      assert.equal(req.formData.has('steps'), false);
+      const direct = buildProxyRequest({
+        endpoint: ep,
+        values: buildFilteredValues(values, { params: ep.params, isVisible, arrayMode: {}, modelDefaults: defaults }),
+        boostPayload: () => ({}), appendFiles: () => {}, priceCalc,
+      });
+      assert.equal(direct.formData.get('inference_steps'), String(expectSteps));
+      assert.equal(direct.formData.get('guidance_scale'), String(expectGuidance));
+    });
+  }
+}
 
 console.log(`\ncheck-sdk-first: ${checks} checks passed.`);
