@@ -55,6 +55,16 @@ export interface EndpointParam {
   // truthy (a non-empty array counts). Models that publish no such capability get
   // the field hidden — which is exactly what the API validates against.
   visibleFromModel?: string;
+  // Opt-in gate on one `info.features` flag (e.g. `supports_bpm`): the field is
+  // hidden AND not sent only when the selected model sets that flag to exactly
+  // `false`. An absent flag (or no model) keeps the field, unlike `visibleFromModel`.
+  // A per-field mapping (structure) — never apply it blanket: some endpoints need
+  // a field even when the model reports it unsupported (txt2img `guidance`).
+  featureFlag?: string;
+  // Key this field has in the model's `info.limits` (min_<key>/max_<key>) and
+  // `info.defaults` when it differs from the wire name (txt2music
+  // `inference_steps` -> `steps`). Without it the param's own name is used.
+  modelKey?: string;
   // Select options taken from the selected model's `info.limits[<key>]`
   // (an array of strings, e.g. `timestamp_levels`).
   optionsFromModel?: string;
@@ -312,6 +322,12 @@ export interface ModelFeatures {
   supports_diarization?: boolean;
   // Video description: the model honours `preset` (its list is `limits.available_presets`)
   supports_presets?: boolean;
+  // Text-to-music: when false the API drops the field and omits its limits
+  supports_bpm?: boolean;
+  supports_keyscale?: boolean;
+  supports_timesignature?: boolean;
+  supports_vocal_language?: boolean;
+  supports_reference_audio?: boolean;
 }
 
 export interface ModelLimits {
@@ -465,4 +481,6 @@ export interface DeApiModel {
   info: ModelInfo | [];
   loras?: ModelLora[];
   languages?: ModelLanguage[];
+  // CommonMark note on behaviour the limits cannot express; null when there is none.
+  spec?: string | null;
 }

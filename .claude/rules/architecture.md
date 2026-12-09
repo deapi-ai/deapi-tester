@@ -31,6 +31,12 @@ EndpointForm applies model data via pure functions (wrapped by hooks):
   - `buildFilteredValues()` — sends model defaults for disabled nullable fields
   - `buildProxyRequest()` — one builder for Execute AND Check Price (same payload)
 
+Per-field feature gating: `featureFlag: 'supports_x'` on a registry param (opt-in, structure only)
+hides the field AND drops it from Execute / Check Price when the selected model sets that
+`info.features` flag to exactly `false` (absent = shown). Applied in `isParamVisible()`; do not apply
+it blanket (txt2img needs `guidance` even when `supports_guidance: false`). A model's `spec`
+(Markdown note from /models) is shown by `ModelSpec` inside `ModelInfo`.
+
 Adding new endpoint = adding entry in registry (one file).
 Adding new model to deAPI = ZERO code changes (auto-discovered via /models API).
 

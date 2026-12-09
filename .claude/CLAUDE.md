@@ -80,6 +80,7 @@ deapi-tester/
 │   │   ├── ResultViewer.tsx            # Preview img/video/audio/text
 │   │   ├── HistoryPanel.tsx            # Previous jobs list
 │   │   ├── ModelInfo.tsx               # Model metadata display
+│   │   ├── ModelSpec.tsx               # Model `spec` note (safe Markdown subset: paragraphs, lists, bold, code)
 │   │   ├── PriceCalculator.tsx         # Pre-calc costs
 │   │   ├── form/                       # Form field components
 │   │   │   ├── FormField.tsx           # Generic form field renderer

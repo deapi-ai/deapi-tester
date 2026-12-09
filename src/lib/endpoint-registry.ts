@@ -896,6 +896,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'bpm',
+        featureFlag: 'supports_bpm',
         label: 'BPM',
         type: 'number',
         required: false,
@@ -906,6 +907,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'keyscale',
+        featureFlag: 'supports_keyscale',
         label: 'Key / Scale',
         type: 'text',
         required: false,
@@ -915,6 +917,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'timesignature',
+        featureFlag: 'supports_timesignature',
         label: 'Time Signature',
         type: 'select',
         required: false,
@@ -930,6 +933,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'vocal_language',
+        featureFlag: 'supports_vocal_language',
         label: 'Vocal Language',
         type: 'text',
         required: false,
@@ -940,6 +944,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'inference_steps',
+        modelKey: 'steps',
         label: 'Steps',
         type: 'number',
         required: false,
@@ -951,6 +956,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'guidance_scale',
+        modelKey: 'guidance',
         label: 'Guidance Scale',
         type: 'number',
         required: false,
@@ -977,6 +983,7 @@ const REGISTRY: EndpointDefinition[] = [
       },
       {
         name: 'reference_audio',
+        featureFlag: 'supports_reference_audio',
         label: 'Reference Audio',
         type: 'file',
         required: false,

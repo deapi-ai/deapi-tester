@@ -11,6 +11,7 @@ import {
   getModelInfoParts,
   getSelectOptions,
   isParamVisible,
+  modelKeyOf,
 } from '@/lib/model-params';
 
 /**
@@ -42,8 +43,16 @@ export function useModelParams(
   );
 
   const maxFiles = useCallback((param: EndpointParam) => getMaxFiles(param, limits), [limits]);
-  const fieldDefault = useCallback((name: string) => getFieldDefault(name, defaults), [defaults]);
-  const fieldLimit = useCallback((name: string) => getFieldLimit(name, limits), [limits]);
+  // Callers pass the param's wire name; the model knows it by its `modelKey`.
+  const keyOf = useCallback(
+    (name: string): string => {
+      const param = endpoint.params.find((p) => p.name === name);
+      return param ? modelKeyOf(param) : name;
+    },
+    [endpoint.params]
+  );
+  const fieldDefault = useCallback((name: string) => getFieldDefault(keyOf(name), defaults), [keyOf, defaults]);
+  const fieldLimit = useCallback((name: string) => getFieldLimit(keyOf(name), limits), [keyOf, limits]);
 
   return {
     modelDefaults: defaults,
